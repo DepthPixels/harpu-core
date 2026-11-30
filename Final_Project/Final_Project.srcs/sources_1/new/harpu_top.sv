@@ -140,7 +140,7 @@ module harpu_top (
 
     logic [1:0] sphere_material;
     logic [1:0] surface_mode;
-    logic       anim_phase;
+    logic [7:0] anim_phase;
     logic signed [15:0] light_dir_x, light_dir_y, light_dir_z;
     logic signed [15:0] half_x, half_y, half_z;
 

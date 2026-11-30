@@ -257,7 +257,11 @@ module raymarch_core (
     logic signed [15:0] pipe_norm_y;
     logic signed [15:0] pipe_norm_z;
 
-    
+    // Pre-muxed ray direction 1 cycle ahead of issue_ptr (removes 16:1 LUT mux before DSP MACC)
+    logic [3:0]         issue_ptr_next;
+    assign issue_ptr_next = issue_ptr + 4'd1;
+    logic signed [15:0] next_ray_dx, next_ray_dy, next_ray_dz;
+
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
             issue_ptr <= 4'd0;
@@ -270,6 +274,9 @@ module raymarch_core (
             pipe_hit <= 1'b0;
             pipe_addr <= 17'd0;
             pipe_ao <= 9'd0;
+            next_ray_dx <= 16'sh0000;
+            next_ray_dy <= 16'sh0000;
+            next_ray_dz <= 16'sh0100;
 
             sdf_pos_x <= origin_x;
             sdf_pos_y <= origin_y;
@@ -279,7 +286,10 @@ module raymarch_core (
                 slot_state[i] <= S_MARCH;
             end
         end else begin
-            issue_ptr <= issue_ptr + 4'd1;
+            issue_ptr   <= issue_ptr_next;
+            next_ray_dx <= slot_ray_dx[issue_ptr_next];
+            next_ray_dy <= slot_ray_dy[issue_ptr_next];
+            next_ray_dz <= slot_ray_dz[issue_ptr_next];
             if (frame_done) pixels_spawn_count <= 17'd0;
 
             // Issue new rays
@@ -288,9 +298,9 @@ module raymarch_core (
                 
                 case (slot_state[issue_ptr]) // This isn't state management, just grouping the SDF stuff here
                     S_MARCH: begin
-                        sdf_pos_x <= 16'(((32'(origin_x) <<< 8) + (32'(slot_ray_dx[issue_ptr]) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
-                        sdf_pos_y <= 16'(((32'(origin_y) <<< 8) + (32'(slot_ray_dy[issue_ptr]) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
-                        sdf_pos_z <= 16'(((32'(origin_z) <<< 8) + (32'(slot_ray_dz[issue_ptr]) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
+                        sdf_pos_x <= 16'(((32'(origin_x) <<< 8) + (32'(next_ray_dx) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
+                        sdf_pos_y <= 16'(((32'(origin_y) <<< 8) + (32'(next_ray_dy) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
+                        sdf_pos_z <= 16'(((32'(origin_z) <<< 8) + (32'(next_ray_dz) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
 
                         sdf_in_valid <= 1'b1;
                     end
@@ -432,10 +442,7 @@ module raymarch_core (
                         pipe_we <= 1'b1;
                         pipe_hit <= 1'b1;
                         pipe_addr <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
-                        pipe_ao <= (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0020) ? 9'd256 : (9'd128 + {1'b0, sdf_dist[5:0], 2'b00}); // Clamp to [64, 256]
-                        pipe_norm_x <= slot_norm_x[ray_tag_out];
-                        pipe_norm_y <= slot_norm_y[ray_tag_out];
-                        pipe_norm_z <= slot_norm_z[ray_tag_out];
+                        pipe_ao <= (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0020) ? 9'd256 : (9'd128 + {1'b0, sdf_dist[5:0], 2'b00});
 
                         slot_active[ray_tag_out] <= 1'b0;
                     end
@@ -444,6 +451,11 @@ module raymarch_core (
                     end
                 endcase
             end
+
+            // Unconditionally forward slot normal to remove CEA2 clock-enable routing into shader DSPs
+            pipe_norm_x <= slot_norm_x[ray_tag_out];
+            pipe_norm_y <= slot_norm_y[ray_tag_out];
+            pipe_norm_z <= slot_norm_z[ray_tag_out];
 
             // Normalizer Return Check
             if (norm_out_valid) begin
@@ -502,25 +514,36 @@ module raymarch_core (
     // Shading and Framebuffer Writeback
     //
 
-    logic pipe_we_r [1:5];
-    logic pipe_hit_r [1:5];
-    logic [16:0] pipe_addr_r [1:5];
+    logic pipe_we_r [1:6];
+    logic pipe_hit_r [1:6];
+    logic [16:0] pipe_addr_r [1:6];
     logic [23:0] shaded_output;
 
-    always_ff @(posedge clk) begin
-        pipe_we_r[1] <= pipe_we;
-        pipe_hit_r[1] <= pipe_hit;
-        pipe_addr_r[1] <= pipe_addr;
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            for (int i = 1; i <= 6; i++) begin
+                pipe_we_r[i]   <= 1'b0;
+                pipe_hit_r[i]  <= 1'b0;
+                pipe_addr_r[i] <= 17'd0;
+            end
+            fb_we   <= 1'b0;
+            fb_addr <= 17'd0;
+            fb_din  <= 24'd0;
+        end else begin
+            pipe_we_r[1]   <= pipe_we;
+            pipe_hit_r[1]  <= pipe_hit;
+            pipe_addr_r[1] <= pipe_addr;
 
-        for (int i = 2; i <= 5; i++) begin
-            pipe_we_r[i] <= pipe_we_r[i-1];
-            pipe_hit_r[i] <= pipe_hit_r[i-1];
-            pipe_addr_r[i] <= pipe_addr_r[i-1];
+            for (int i = 2; i <= 6; i++) begin
+                pipe_we_r[i]   <= pipe_we_r[i-1];
+                pipe_hit_r[i]  <= pipe_hit_r[i-1];
+                pipe_addr_r[i] <= pipe_addr_r[i-1];
+            end
+
+            fb_we   <= pipe_we_r[6];
+            fb_addr <= pipe_addr_r[6];
+            fb_din  <= (pipe_hit_r[6]) ? shaded_output : 24'h87CEEB; // Sky Blue for Misses
         end
-
-        fb_we <= pipe_we_r[5];
-        fb_addr <= pipe_addr_r[5];
-        fb_din <= (pipe_hit_r[5]) ? shaded_output : 24'h87CEEB; // Sky Blue for Misses
     end
 
     sphere_shader sphere_shader_inst (

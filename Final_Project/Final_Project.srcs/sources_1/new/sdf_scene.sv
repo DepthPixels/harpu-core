@@ -259,6 +259,9 @@ module sdf_scene(
     logic signed [15:0] g_sum;
     logic signed [15:0] g_sum_pipe [0:9]; // 10 cycle delay to match sqrt_sq_D
 
+    logic signed [15:0] g_bias_c3;
+    assign g_bias_c3 = oct1 + 16'sh0030; // +ve = More open, -ve = Thicker
+
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
             g_sum <= 16'sh0000;
@@ -267,11 +270,12 @@ module sdf_scene(
                 g_sum_pipe[i] <= 16'sh0000;
             end
         end else begin
-            if (surface_mode == 2'd2) begin
-                g_sum <= (oct1 >>> 4) + (oct2 >>> 6);
-            end else begin
-                g_sum <= (surface_mode == 2'd3) ? r_sin_x_d1 : g_px + g_py + g_pz;
-            end
+            case (surface_mode)
+                2'd1:    g_sum <= (g_bias_c3 >>> 4) + (g_bias_c3 >>> 5); // Pre-scaled Gyroid
+                2'd2:    g_sum <= (oct1 >>> 4) + (oct2 >>> 6) - radius;  // Pre-scaled Rocky FBM with -radius folded
+                2'd3:    g_sum <= (r_sin_x_d1 >>> 6) + 16'sh0008;        // Pre-scaled Ribbing with bevel +8 folded
+                default: g_sum <= 16'sh0000;
+            endcase
 
             g_sum_pipe[0] <= g_sum;
             for (int i = 1; i < 10; i++) begin
@@ -333,17 +337,15 @@ module sdf_scene(
     logic signed [15:0] d_raw;
     logic signed [15:0] d_base;
     logic signed [15:0] g_val;
-    logic signed [15:0] g_bias;
 
     always_comb begin: SDF_OUTPUT_EVAL
-        dist_sphere    = sqrt_sq_D - radius;
-        dist_carve     = carve_sqrt_sq_D - carve_radius;
-        g_val          = g_sum_pipe[9];
-        g_bias         = g_val + 16'sh0030; // +ve = More open, -ve = Thicker
+        dist_sphere = sqrt_sq_D - ((surface_mode == 2'b11) ? (radius + 16'sh0008) : radius);
+        dist_carve  = carve_sqrt_sq_D - carve_radius;
+        g_val       = g_sum_pipe[9];
 
-        dist_gyroid = (g_bias >>> 4) + (g_bias >>> 5);
-        d_raw = dist_sphere + g_val;
-        d_carve_mod = dist_carve + (g_val >>> 6);
+        dist_gyroid = g_val;
+        d_raw       = sqrt_sq_D + g_val; // -radius already folded at Cycle 3
+        d_carve_mod = dist_carve + g_val; // +16'sh0008 bevel already folded at Cycle 3
 
         case (surface_mode)
             2'b00: begin // Sphere only
@@ -355,17 +357,16 @@ module sdf_scene(
             2'b10: begin // Rocky
                 d_base = d_raw - (d_raw >>> 2);
             end
-            default: begin // Fallback to Sphere only
+            default: begin // Mode 3 (Ribbing + Bevel) & fallback
                 d_base = dist_sphere;
             end
         endcase
 
         if (cur_carve_en) begin
-            if (surface_mode == 2'b11) begin // Ribbing
-                comb_dist_out = ((d_base > -d_carve_mod) ? d_base : -d_carve_mod) - 16'sh0008;
+            if (surface_mode == 2'b11) begin // Ribbing + Bevel (folded inside max)
+                comb_dist_out = (d_base > -d_carve_mod) ? d_base : -d_carve_mod;
             end else begin
                 comb_dist_out = (d_base > -dist_carve) ? d_base : -dist_carve;
-                
             end
         end else begin
             comb_dist_out = d_base;

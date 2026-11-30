@@ -16,50 +16,54 @@ module vec3_normalize(
     output logic               out_valid
 );
 
-    // Pipeline regs
-    logic signed [15:0] nx_pipe [3];
-    logic signed [15:0] ny_pipe [3];
-    logic signed [15:0] nz_pipe [3];
-    logic        [3:0]  tag_pipe [3];
-    logic               valid_pipe [3];
+    // Pipeline regs (6-cycle total latency, well within 16-cycle S_NORM_WAIT)
+    logic signed [15:0] nx_pipe [5];
+    logic signed [15:0] ny_pipe [5];
+    logic signed [15:0] nz_pipe [5];
+    logic        [3:0]  tag_pipe [5];
+    logic               valid_pipe [5];
 
-    logic [31:0] S;
+    logic signed [31:0] sq_x, sq_y, sq_z;
+    logic        [31:0] S;
 
-    // Stage 1 -> Square and Sum
-
+    // Stage 1A (Parallel Un-Cascaded DSP Squares) & Stage 1B (3-Term Sum)
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            for (int i = 0; i < 3; i++) begin
-                nx_pipe[i] <= 0;
-                ny_pipe[i] <= 0;
-                nz_pipe[i] <= 0;
-                tag_pipe[i] <= 0;
-                valid_pipe[i] <= 0;
-                S <= 0;
+            for (int i = 0; i < 5; i++) begin
+                nx_pipe[i]    <= 16'sd0;
+                ny_pipe[i]    <= 16'sd0;
+                nz_pipe[i]    <= 16'sd0;
+                tag_pipe[i]   <= 4'd0;
+                valid_pipe[i] <= 1'b0;
             end
+            sq_x <= 32'sd0;
+            sq_y <= 32'sd0;
+            sq_z <= 32'sd0;
+            S    <= 32'd0;
         end
         else begin
-            if (valid_pipe[0]) begin
-                S <= $unsigned((32'($signed(nx_pipe[0])) * 32'($signed(nx_pipe[0]))) + (32'($signed(ny_pipe[0])) * 32'($signed(ny_pipe[0]))) + (32'($signed(nz_pipe[0])) * 32'($signed(nz_pipe[0]))));
+            sq_x <= 32'($signed(nx_pipe[0])) * 32'($signed(nx_pipe[0]));
+            sq_y <= 32'($signed(ny_pipe[0])) * 32'($signed(ny_pipe[0]));
+            sq_z <= 32'($signed(nz_pipe[0])) * 32'($signed(nz_pipe[0]));
+
+            if (valid_pipe[1]) begin
+                S <= $unsigned(sq_x + sq_y + sq_z);
             end else begin
-                S <= 32'b0;
+                S <= 32'd0;
             end
 
-            for (int i = 0; i < 3; i++) begin
-                if (i == 0) begin
-                    nx_pipe[i] <= nx_in;
-                    ny_pipe[i] <= ny_in;
-                    nz_pipe[i] <= nz_in;
-                    tag_pipe[i] <= tag_in;
-                    valid_pipe[i] <= valid;
-                end
-                else begin
-                    nx_pipe[i] <= nx_pipe[i-1];
-                    ny_pipe[i] <= ny_pipe[i-1];
-                    nz_pipe[i] <= nz_pipe[i-1];
-                    tag_pipe[i] <= tag_pipe[i-1];
-                    valid_pipe[i] <= valid_pipe[i-1];
-                end
+            nx_pipe[0]    <= nx_in;
+            ny_pipe[0]    <= ny_in;
+            nz_pipe[0]    <= nz_in;
+            tag_pipe[0]   <= tag_in;
+            valid_pipe[0] <= valid;
+
+            for (int i = 1; i < 5; i++) begin
+                nx_pipe[i]    <= nx_pipe[i-1];
+                ny_pipe[i]    <= ny_pipe[i-1];
+                nz_pipe[i]    <= nz_pipe[i-1];
+                tag_pipe[i]   <= tag_pipe[i-1];
+                valid_pipe[i] <= valid_pipe[i-1];
             end
         end
     end
@@ -114,22 +118,38 @@ module vec3_normalize(
         end
     end
 
-    // Stage 3 -> Normalize
+    // Stage 3A (DSP Multiply) -> Stage 3B (Barrel Shift)
+    logic signed [31:0] prod_x, prod_y, prod_z;
+    logic        [3:0]  s3_even_shift;
+    logic               s3_bypass;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            norm_x <= 0;
-            norm_y <= 0;
-            norm_z <= 0;
-            tag_out <= 0;
-            out_valid <= 0;
+            prod_x        <= 32'sd0;
+            prod_y        <= 32'sd0;
+            prod_z        <= 32'sd0;
+            s3_even_shift <= 4'd0;
+            s3_bypass     <= 1'b0;
+            norm_x        <= 16'sd0;
+            norm_y        <= 16'sd0;
+            norm_z        <= 16'sd0;
+            tag_out       <= 4'd0;
+            out_valid     <= 1'b0;
         end
         else begin
-            norm_x <= (valid_pipe[2] && !bypass) ? 16'((32'($signed(nx_pipe[2])) * $signed({16'b0, s2_inv_m})) >>> (s2_even_shift + 8)) : 16'sh0000;
-            norm_y <= (valid_pipe[2] && !bypass) ? 16'((32'($signed(ny_pipe[2])) * $signed({16'b0, s2_inv_m})) >>> (s2_even_shift + 8)) : 16'sh0000;
-            norm_z <= (valid_pipe[2]) ? (bypass) ? -16'sd256 : 16'((32'($signed(nz_pipe[2])) * $signed({16'b0, s2_inv_m})) >>> (s2_even_shift + 8)) : 16'sh0000;
-            tag_out <= tag_pipe[2];
-            out_valid <= valid_pipe[2];
+            // Stage 3A: Multiply only (DSP48E1)
+            prod_x        <= 32'($signed(nx_pipe[3])) * $signed({16'b0, s2_inv_m});
+            prod_y        <= 32'($signed(ny_pipe[3])) * $signed({16'b0, s2_inv_m});
+            prod_z        <= 32'($signed(nz_pipe[3])) * $signed({16'b0, s2_inv_m});
+            s3_even_shift <= s2_even_shift;
+            s3_bypass     <= bypass;
+
+            // Stage 3B: Variable barrel shift only
+            norm_x    <= (valid_pipe[4] && !s3_bypass) ? 16'(prod_x >>> (s3_even_shift + 8)) : 16'sh0000;
+            norm_y    <= (valid_pipe[4] && !s3_bypass) ? 16'(prod_y >>> (s3_even_shift + 8)) : 16'sh0000;
+            norm_z    <= (valid_pipe[4]) ? (s3_bypass ? -16'sd256 : 16'(prod_z >>> (s3_even_shift + 8))) : 16'sh0000;
+            tag_out   <= tag_pipe[4];
+            out_valid <= valid_pipe[4];
         end
     end
 endmodule

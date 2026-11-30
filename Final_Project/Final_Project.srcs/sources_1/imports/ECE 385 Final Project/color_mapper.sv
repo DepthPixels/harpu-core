@@ -37,8 +37,12 @@ module color_mapper (
     assign y_0 = 240 - (((carve_y <<< 4) - carve_y) >>> 4);
     assign R = (((carve_radius <<< 4) - carve_radius) >>> 4);
 
-    assign delta_x = (drawX > x_0) ? drawX - x_0 : x_0 - drawX;
-    assign delta_y = (drawY > y_0) ? drawY - y_0 : y_0 - drawY;
+    logic signed [15:0] sx, sy;
+    assign sx = $signed({6'd0, drawX});
+    assign sy = $signed({6'd0, drawY});
+
+    assign delta_x = (sx > x_0) ? sx - x_0 : x_0 - sx;
+    assign delta_y = (sy > y_0) ? sy - y_0 : y_0 - sy;
     assign x_r_diff = (delta_x > R) ? delta_x - R : R - delta_x;
     assign y_r_diff = (delta_y > R) ? delta_y - R : R - delta_y;
 

@@ -195,6 +195,7 @@ module sphere_shader (
     logic        [7:0]  diffuse;
     logic        [8:0]  r_add, g_add, b_add, r_sum, g_sum, b_sum;
     logic        [7:0]  r_base, g_base, b_base;
+    logic        [7:0]  r_base_c, g_base_c, b_base_c;
     logic        [7:0]  red, green, blue;
 
     localparam logic [7:0] AMBIENT_24 = 8'd48; // Ambient base in 8-bit
@@ -252,9 +253,40 @@ module sphere_shader (
             end
         endcase
 
-        r_sum = 9'((17'(r_base) * 17'(st4_ao)) >> 8) + 9'(specular);
-        g_sum = 9'((17'(g_base) * 17'(st4_ao)) >> 8) + 9'(specular);
-        b_sum = 9'((17'(b_base) * 17'(st4_ao)) >> 8) + 9'(specular);
+        r_base_c = r_base;
+        g_base_c = g_base;
+        b_base_c = b_base;
+    end
+
+    //
+    // Stage 5B: Register Base Color + Specular + AO before AO Multiply-Add
+    //
+    logic [7:0] st5_r_base, st5_g_base, st5_b_base, st5_specular;
+    logic [8:0] st5_ao;
+
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            st5_r_base   <= 8'd0;
+            st5_g_base   <= 8'd0;
+            st5_b_base   <= 8'd0;
+            st5_specular <= 8'd0;
+            st5_ao       <= 9'd0;
+        end else begin
+            st5_r_base   <= r_base_c;
+            st5_g_base   <= g_base_c;
+            st5_b_base   <= b_base_c;
+            st5_specular <= specular;
+            st5_ao       <= st4_ao;
+        end
+    end
+
+    //
+    // Stage 6 (Combinational): AO Modulation + Specular Add & Clamp
+    //
+    always_comb begin
+        r_sum = 9'((17'(st5_r_base) * 17'(st5_ao)) >> 8) + 9'(st5_specular);
+        g_sum = 9'((17'(st5_g_base) * 17'(st5_ao)) >> 8) + 9'(st5_specular);
+        b_sum = 9'((17'(st5_b_base) * 17'(st5_ao)) >> 8) + 9'(st5_specular);
 
         red   = (r_sum > 9'd255) ? 8'd255 : r_sum[7:0];
         green = (g_sum > 9'd255) ? 8'd255 : g_sum[7:0];
