@@ -61,6 +61,7 @@ module carve_controller(
     output logic        [1:0]  sphere_material,
     output logic        [1:0]  control_mode,
     output logic        [1:0]  surface_mode,
+    output logic        [1:0]  tool_shape,
     output logic        [7:0]  anim_phase
 );
 
@@ -109,10 +110,10 @@ module carve_controller(
     assign l_shoulder_button = gamepad_button_data[24];
     assign r_shoulder_button = gamepad_button_data[25];
 
-    logic dpad_up, dpad_right, prev_dpad_up, prev_dpad_right; // dpad_up, dpad_down, dpad_left later
+    logic dpad_up, dpad_down, dpad_left, dpad_right, prev_dpad_up, prev_dpad_down, prev_dpad_left, prev_dpad_right; // dpad_up, dpad_down, dpad_left later
     assign dpad_up    = (gamepad_button_data[19:16] == 4'b0000);
-    // assign dpad_down  = (gamepad_button_data[19:16] == 4'b0100);
-    // assign dpad_left  = (gamepad_button_data[19:16] == 4'b0110);
+    assign dpad_down  = (gamepad_button_data[19:16] == 4'b0100);
+    assign dpad_left  = (gamepad_button_data[19:16] == 4'b0110);
     assign dpad_right = (gamepad_button_data[19:16] == 4'b0010);
 
     // Signed-magnitude stick calibration
@@ -239,10 +240,13 @@ module carve_controller(
             prev_square_button <= 1'b0;
             prev_cross_button <= 1'b0;
             prev_dpad_up <= 1'b0;
+            prev_dpad_down <= 1'b0;
+            prev_dpad_left <= 1'b0;
             prev_dpad_right <= 1'b0;
             theta_light <= 8'd32; // ~45 degrees
             phi_light   <= 8'd20; // ~28 degrees elevation
             surface_mode <= 2'b00;
+            tool_shape <= 2'b00;
             anim_cnt <= 9'd0;
             anim_en <= 1'b0;
         end else if (is_gamepad) begin
@@ -253,6 +257,8 @@ module carve_controller(
                 prev_l_shoulder_button <= l_shoulder_button;
                 prev_r_shoulder_button <= r_shoulder_button;
                 prev_dpad_up <= dpad_up;
+                prev_dpad_down <= dpad_down;
+                prev_dpad_left <= dpad_left;
                 prev_dpad_right <= dpad_right;
                 if (anim_en) begin
                     anim_cnt <= anim_cnt + 9'd1;
@@ -269,6 +275,7 @@ module carve_controller(
                     theta_light <= 8'd32; // ~45 degrees
                     phi_light   <= 8'd20; // ~28 degrees elevation
                     surface_mode <= 2'b00;
+                    tool_shape <= 2'b00;
                 end else begin
                     if (square_button && !prev_square_button) // Rising Edge
                         control_mode <= (control_mode >= 2'b10) ? 2'b00 : control_mode + 2'b01;
@@ -276,6 +283,8 @@ module carve_controller(
                     // Change Surface Mode
                     if (dpad_right && !prev_dpad_right) // Rising Edge
                         surface_mode <= surface_mode + 2'b01;
+                    if (dpad_left && !prev_dpad_left) // Rising Edge
+                        tool_shape <= tool_shape + 2'b01;
 
                     // Enable/Disable Animation
                     if (dpad_up && !prev_dpad_up) // Rising Edge

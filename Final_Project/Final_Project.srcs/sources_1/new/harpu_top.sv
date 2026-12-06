@@ -140,6 +140,7 @@ module harpu_top (
 
     logic [1:0] sphere_material;
     logic [1:0] surface_mode;
+    logic [1:0] tool_shape;
     logic [7:0] anim_phase;
     logic signed [15:0] light_dir_x, light_dir_y, light_dir_z;
     logic signed [15:0] half_x, half_y, half_z;
@@ -164,6 +165,7 @@ module harpu_top (
         .frame_done(frame_done),
         .sphere_material(sphere_material),
         .surface_mode(surface_mode),
+        .tool_shape(tool_shape),
         .anim_phase(anim_phase)
     );
 
@@ -186,6 +188,7 @@ module harpu_top (
         .sphere_material(sphere_material),
         .control_mode(control_mode),
         .surface_mode(surface_mode),
+        .tool_shape(tool_shape),
         .anim_phase(anim_phase),
         .inv_carve_radius(inv_carve_radius)
     );
@@ -216,7 +219,13 @@ module harpu_top (
         .blue(blue),
         .carve_x(carve_x),
         .carve_y(carve_y),
-        .carve_radius(carve_radius)
+        .tool_id(tool_shape),
+        .carve_radius(carve_radius),
+        .hud_en(1'b1),
+        .fps_in(fps_display),
+        .control_mode(control_mode),
+        .mode_in(surface_mode),
+        .material_in(sphere_material)
     );
 
     hdmi_tx_0 vga_to_hdmi (

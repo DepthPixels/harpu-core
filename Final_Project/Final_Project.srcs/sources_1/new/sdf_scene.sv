@@ -15,6 +15,7 @@ module sdf_scene(
     input  logic signed [15:0] carve_z,
     input  logic signed [15:0] carve_radius,
     input  logic        [1:0]  surface_mode,
+    input  logic        [1:0]  tool_shape,
     input  logic        [7:0]  anim_phase,
 
     input  logic        [3:0]  ray_tag_in,
@@ -24,6 +25,34 @@ module sdf_scene(
     output logic signed [15:0] dist_out,
     output logic               out_valid
 );
+
+    // Macros
+    function automatic logic signed [15:0] max2(input logic signed [15:0] a, input logic signed [15:0] b);
+        logic signed [15:0] temp;
+        temp = (a > b) ? a : b;
+        return temp;
+    endfunction
+    function automatic logic signed [15:0] max3(input logic signed [15:0] a, input logic signed [15:0] b, input logic signed [15:0] c);
+        logic signed [15:0] temp;
+        temp = max2(max2(a, b), c);
+        return temp;
+    endfunction
+    function automatic logic signed [15:0] min2(input logic signed [15:0] a, input logic signed [15:0] b);
+        logic signed [15:0] temp;
+        temp = (a < b) ? a : b;
+        return temp;
+    endfunction
+    function automatic logic signed [15:0] min3(input logic signed [15:0] a, input logic signed [15:0] b, input logic signed [15:0] c);
+        logic signed [15:0] temp;
+        temp = min2(min2(a, b), c);
+        return temp;
+    endfunction
+    function automatic logic signed [15:0] clamp(input logic signed [15:0] val, input logic signed [15:0] low, input logic signed [15:0] high);
+        logic signed [15:0] temp;
+        temp = (val < low) ? low : ((val > high) ? high : val);
+        return temp;
+    endfunction
+
 
     // Represents a 1 radius sphere at (0, 0, 0)
     localparam logic signed [15:0] center_x = 16'sh0000;
@@ -52,6 +81,14 @@ module sdf_scene(
     
     logic signed [15:0] diff_x, diff_y, diff_z;
     logic signed [15:0] carve_diff_x, carve_diff_y, carve_diff_z;
+    logic signed [15:0] ax_c0, ay_c0, az_c0;
+    logic signed [15:0] r_cdx, r_cdy, r_cdz;
+    logic signed [15:0] r_ax, r_ay, r_az;
+    logic signed [15:0] carve_off_c1;
+
+    logic signed [15:0] bx, by, bz;
+    logic signed [15:0] tx, ty, tz, r_tx, r_ty, r_tz;
+    logic signed [15:0] box_in, rho_xy, p1, p2, cy_clamp;
 
     always_comb begin: SDF_INPUT_DIFFS
         diff_x = pos_x_in - center_x;
@@ -61,6 +98,76 @@ module sdf_scene(
         carve_diff_x = pos_x_in - carve_x;
         carve_diff_y = pos_y_in - carve_y;
         carve_diff_z = pos_z_in - carve_z;
+
+        ax_c0 = (carve_diff_x > 0) ? carve_diff_x : -carve_diff_x;
+        ay_c0 = (carve_diff_y > 0) ? carve_diff_y : -carve_diff_y;
+        az_c0 = (carve_diff_z > 0) ? carve_diff_z : -carve_diff_z;
+    end
+
+    // Cycle 1 -> Cycle 2 Tool Shape Handling (from registered r_cd* and r_a*)
+    always_comb begin
+        bx = r_ax - carve_radius;
+        by = r_ay - carve_radius;
+        bz = r_az - carve_radius;
+
+        box_in = min2(max3(bx, by, bz), 16'sh0000);
+        p1 = max2(r_ax, r_ay) + (min2(r_ax, r_ay) >>> 3);
+        p2 = max2(r_ax, r_ay) - (max2(r_ax, r_ay) >>> 3) + (min2(r_ax, r_ay) >>> 1);
+        rho_xy = max2(p1, p2);
+        cy_clamp = clamp(r_cdy, -carve_radius, carve_radius);
+
+        case (tool_shape)
+            2'b00: begin // Sphere
+                tx = r_cdx;
+                ty = r_cdy;
+                tz = r_cdz;
+                carve_off_c1 = -carve_radius;
+            end
+            2'b01: begin // Box
+                tx = max2(bx, 16'sh0000);
+                ty = max2(by, 16'sh0000);
+                tz = max2(bz, 16'sh0000);
+                carve_off_c1 = box_in;
+            end
+            2'b10: begin // Capsule on Y
+                tx = r_cdx;
+                ty = r_cdy - cy_clamp;
+                tz = r_cdz;
+                carve_off_c1 = -(carve_radius >>> 1);
+            end
+            2'b11: begin // Torus on XY
+                tx = rho_xy - carve_radius;
+                ty = 16'sh0000;
+                tz = r_cdz;
+                carve_off_c1 = -(carve_radius >>> 2);
+            end
+        endcase
+    end
+
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            r_cdx <= 16'sh0000;
+            r_cdy <= 16'sh0000;
+            r_cdz <= 16'sh0000;
+            r_ax  <= 16'sh0000;
+            r_ay  <= 16'sh0000;
+            r_az  <= 16'sh0000;
+            r_tx  <= 16'sh0000;
+            r_ty  <= 16'sh0000;
+            r_tz  <= 16'sh0000;
+        end else begin
+            // Cycle 1 registers: diff + abs
+            r_cdx <= carve_diff_x;
+            r_cdy <= carve_diff_y;
+            r_cdz <= carve_diff_z;
+            r_ax  <= ax_c0;
+            r_ay  <= ay_c0;
+            r_az  <= az_c0;
+            // Cycle 2 registers: 4-shape pre-op output
+            r_tx  <= tx;
+            r_ty  <= ty;
+            r_tz  <= tz;
+        end
     end
 
     // Surface Mode Handling
@@ -78,7 +185,7 @@ module sdf_scene(
             2'b01: begin // Gyroid
                 gx = pos_x_in[7:0] + anim_phase;
                 gy = pos_y_in[7:0] - anim_phase;
-                gz = pos_z_in[7:0] + (anim_phase >> 1);
+                gz = pos_z_in[7:0] + anim_phase;
             end
             2'b10: begin // Rocky
                 gx  = pos_x_in[8:1] + pos_z_in[9:2];
@@ -106,19 +213,21 @@ module sdf_scene(
     // Stage 1 Component Square Registers (Cycle 1)
     //
 
-    logic [15:0] r_sq_x, r_sq_y, r_sq_z;
-    logic [15:0] r_carve_sq_x, r_carve_sq_y, r_carve_sq_z;
+    logic [23:0] r_sq_x, r_sq_y, r_sq_z;
+    logic [23:0] r_carve_sq_x, r_carve_sq_y, r_carve_sq_z;
     logic        r_in_valid;
     logic [3:0]  r_ray_tag;
 
+    logic signed [15:0] carve_off_pipe [0:11];
+
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            r_sq_x       <= 16'd0;
-            r_sq_y       <= 16'd0;
-            r_sq_z       <= 16'd0;
-            r_carve_sq_x <= 16'd0;
-            r_carve_sq_y <= 16'd0;
-            r_carve_sq_z <= 16'd0;
+            r_sq_x       <= 24'd0;
+            r_sq_y       <= 24'd0;
+            r_sq_z       <= 24'd0;
+            r_carve_sq_x <= 24'd0;
+            r_carve_sq_y <= 24'd0;
+            r_carve_sq_z <= 24'd0;
             r_in_valid   <= 1'b0;
             r_ray_tag    <= 4'd0;
 
@@ -141,15 +250,18 @@ module sdf_scene(
                 pos_z[i] <= 16'sh0000;
             end
             for (int i = 0; i < 12; i++) begin
+                carve_off_pipe[i] <= 16'sh0000;
+            end
+            for (int i = 0; i < 12; i++) begin
                 carve_en_pipe[i] <= 1'b0;
             end
         end else begin // Had to specify unsigned casts to avoid warnings
-            r_sq_x       <= $unsigned(16'((32'(diff_x) * 32'(diff_x)) >>> 8));
-            r_sq_y       <= $unsigned(16'((32'(diff_y) * 32'(diff_y)) >>> 8));
-            r_sq_z       <= $unsigned(16'((32'(diff_z) * 32'(diff_z)) >>> 8));
-            r_carve_sq_x <= $unsigned(16'((32'(carve_diff_x) * 32'(carve_diff_x)) >>> 8));
-            r_carve_sq_y <= $unsigned(16'((32'(carve_diff_y) * 32'(carve_diff_y)) >>> 8));
-            r_carve_sq_z <= $unsigned(16'((32'(carve_diff_z) * 32'(carve_diff_z)) >>> 8));
+            r_sq_x       <= $unsigned(24'((32'(diff_x) * 32'(diff_x))));
+            r_sq_y       <= $unsigned(24'((32'(diff_y) * 32'(diff_y))));
+            r_sq_z       <= $unsigned(24'((32'(diff_z) * 32'(diff_z))));
+            r_carve_sq_x <= $unsigned(24'((32'(r_tx) * 32'(r_tx)))); // These are Cycle 2
+            r_carve_sq_y <= $unsigned(24'((32'(r_ty) * 32'(r_ty))));
+            r_carve_sq_z <= $unsigned(24'((32'(r_tz) * 32'(r_tz))));
 
             r_in_valid   <= in_valid;
             r_ray_tag    <= ray_tag_in;
@@ -174,6 +286,11 @@ module sdf_scene(
                 pos_x[i] <= pos_x[i-1];
                 pos_y[i] <= pos_y[i-1];
                 pos_z[i] <= pos_z[i-1];
+            end
+
+            carve_off_pipe[0] <= carve_off_c1;
+            for (int i = 1; i < 12; i++) begin
+                carve_off_pipe[i] <= carve_off_pipe[i-1];
             end
 
             carve_en_pipe[0] <= carve_en;
@@ -288,8 +405,8 @@ module sdf_scene(
     // 3-Term Sum into Square Root (Cycle 1 -> Cycle 2)
     //
 
-    logic [15:0] comb_sq_D;
-    logic [15:0] comb_carve_sq_D;
+    logic [23:0] comb_sq_D;
+    logic [23:0] comb_carve_sq_D;
 
     assign comb_sq_D       = r_sq_x + r_sq_y + r_sq_z;
     assign comb_carve_sq_D = r_carve_sq_x + r_carve_sq_y + r_carve_sq_z;
@@ -314,7 +431,7 @@ module sdf_scene(
         .tag_out(sqrt_tag_out)
     );
 
-    fixed_point_sqrt_q8_8 carve_sqrt_inst (
+    fixed_point_sqrt_q8_8 #(.STAGES(10)) carve_sqrt_inst (
         .clk(clk),
         .rst_n(!reset),
         .in_valid(r_in_valid && carve_en_pipe[0]),
@@ -340,7 +457,7 @@ module sdf_scene(
 
     always_comb begin: SDF_OUTPUT_EVAL
         dist_sphere = sqrt_sq_D - ((surface_mode == 2'b11) ? (radius + 16'sh0008) : radius);
-        dist_carve  = carve_sqrt_sq_D - carve_radius;
+        dist_carve  = carve_sqrt_sq_D + carve_off_pipe[11];
         g_val       = g_sum_pipe[9];
 
         dist_gyroid = g_val;

@@ -17,6 +17,7 @@ module raymarch_core (
     input  logic signed [15:0] carve_radius,
     input  logic        [1:0]  sphere_material,
     input  logic        [1:0]  surface_mode,
+    input  logic        [1:0]  tool_shape,
     input  logic        [7:0]  anim_phase,
     
     output logic [16:0] fb_addr,
@@ -484,6 +485,7 @@ module raymarch_core (
         .carve_z(carve_z),
         .carve_radius(carve_radius),
         .surface_mode(surface_mode),
+        .tool_shape(tool_shape),
         .anim_phase(anim_phase),
         .in_valid(sdf_in_valid),
         .dist_out(sdf_dist),

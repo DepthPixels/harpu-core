@@ -15,7 +15,11 @@ SRCS = sim_top.sv \
        $(HDL_DIR)/ray_gen.sv \
        $(HDL_DIR)/lut_inv_sqrt.sv \
        $(HDL_DIR)/lut_sincos.sv \
-       $(HDL_DIR)/vec3_normalize.sv
+       $(HDL_DIR)/vec3_normalize.sv \
+       $(HDL_DIR)/font_rom.sv \
+       $(HDL_DIR)/hex_to_bcd.sv
+
+COLOR_MAPPER = ../Final_Project/Final_Project.srcs/sources_1/imports/ECE 385 Final Project/color_mapper.sv
 
 CPP_SRC = sim_main.cpp
 
@@ -41,7 +45,7 @@ obj_dir/Vsim_top: $(SRCS) $(CPP_SRC)
 		-CFLAGS "$(CXXFLAGS)" \
 		-LDFLAGS "$(LDFLAGS)" \
 		--top-module sim_top \
-		$(SRCS) $(CPP_SRC)
+		$(SRCS) "$(COLOR_MAPPER)" $(CPP_SRC)
 	$(MAKE) -j -C obj_dir -f Vsim_top.mk OPT_FAST="-O3 -march=native -fno-stack-protector -fomit-frame-pointer" Vsim_top
 
 run: all

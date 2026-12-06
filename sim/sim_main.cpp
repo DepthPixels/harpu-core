@@ -1,5 +1,9 @@
 #include <iostream>
 #include <iomanip>
+#include <fstream>
+#include <string>
+#include <cstring>
+#include <vector>
 #include <cstdint>
 #include <chrono>
 #include <algorithm>
@@ -124,6 +128,288 @@ static uint64_t pack_gamepad_packet(SDL_GameController* pad, uint8_t strobe) {
     return ((uint64_t)btn_word << 32) | (uint64_t)stick_word;
 }
 
+// Pack raw synthetic gamepad state for scripted headless testing
+static uint64_t pack_gamepad_raw(
+    uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry,
+    uint8_t dpad, uint32_t btn_mask, uint8_t strobe
+) {
+    uint32_t stick_word = ((uint32_t)ry << 24) |
+                          ((uint32_t)rx << 16) |
+                          ((uint32_t)ly << 8)  |
+                          ((uint32_t)lx);
+    uint32_t btn_word = ((uint32_t)(dpad & 0x0F) << 16) |
+                        (btn_mask & 0x3FF00000u) |
+                        (1u << 30) |
+                        ((uint32_t)(strobe & 1) << 31);
+    return ((uint64_t)btn_word << 32) | (uint64_t)stick_word;
+}
+
+// Run color_mapper combinational scanout over 640x480 (framebuffer + crosshair + HUD)
+static void render_color_mapper_640x480(Vsim_top* top, const uint32_t* fb_pixels, uint32_t* out_640x480) {
+    for (int y = 0; y < WIN_HEIGHT; ++y) {
+        int fb_row = (y >> 1) * FB_WIDTH;
+        top->drawY = (uint16_t)y;
+        for (int x = 0; x < WIN_WIDTH; ++x) {
+            top->drawX = (uint16_t)x;
+            top->fb_dout_b = fb_pixels[fb_row + (x >> 1)] & 0x00FFFFFFu;
+            top->eval();
+            out_640x480[y * WIN_WIDTH + x] =
+                0xFF000000u |
+                ((uint32_t)(top->cm_red   & 0xFF) << 16) |
+                ((uint32_t)(top->cm_green & 0xFF) << 8)  |
+                ((uint32_t)(top->cm_blue  & 0xFF));
+        }
+    }
+}
+
+static bool save_ppm(const std::string& path, const uint32_t* argb, int w, int h) {
+    std::ofstream f(path, std::ios::binary);
+    if (!f) return false;
+    f << "P6\n" << w << " " << h << "\n255\n";
+    std::vector<uint8_t> row(w * 3);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            uint32_t p = argb[y * w + x];
+            row[x * 3 + 0] = (uint8_t)((p >> 16) & 0xFF);
+            row[x * 3 + 1] = (uint8_t)((p >> 8)  & 0xFF);
+            row[x * 3 + 2] = (uint8_t)(p & 0xFF);
+        }
+        f.write(reinterpret_cast<const char*>(row.data()), row.size());
+    }
+    return true;
+}
+
+static uint64_t step_one_frame(Vsim_top* top, uint32_t* fb_pixels, uint64_t usb_pkt) {
+    top->usb_data = usb_pkt;
+    uint64_t cycles = 0;
+    const uint64_t MAX_CYCLES = 5000000;
+    while (cycles < MAX_CYCLES) {
+        top->clk = 1;
+        top->eval();
+        if (top->fb_we) {
+            uint32_t addr = top->fb_addr;
+            if (addr < (uint32_t)(FB_WIDTH * FB_HEIGHT)) {
+                fb_pixels[addr] = 0xFF000000u | (top->fb_din & 0x00FFFFFFu);
+            }
+        }
+        bool done = top->frame_done;
+        top->clk = 0;
+        top->eval();
+        cycles++;
+        main_time += 2;
+        if (done) break;
+    }
+    return cycles;
+}
+
+static int run_headless_suite(const std::string& out_dir) {
+    std::cout << ">> Running HARPU headless visual verification -> " << out_dir << std::endl;
+    Vsim_top* top = new Vsim_top;
+    std::vector<uint32_t> fb_pixels(FB_WIDTH * FB_HEIGHT, 0xFF101820u);
+    std::vector<uint32_t> out_pixels(WIN_WIDTH * WIN_HEIGHT, 0xFF000000u);
+
+    top->clk = 0;
+    top->reset = 1;
+    top->usb_data = 0;
+    top->drawX = 0;
+    top->drawY = 0;
+    top->fps_in = 0;
+    top->hud_en = 1;
+    top->fb_dout_b = 0;
+    for (int i = 0; i < 10; ++i) {
+        top->clk = !top->clk;
+        top->eval();
+    }
+    top->reset = 0;
+
+    uint8_t strobe = 0;
+    auto neutral_pkt = [&]() {
+        strobe ^= 1;
+        return pack_gamepad_raw(128, 128, 128, 128, 8, 0, strobe);
+    };
+    auto press_dpad_left = [&]() {
+        strobe ^= 1;
+        step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 6, 0, strobe));
+        step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    };
+    auto capture = [&](const std::string& name, uint64_t cycles) {
+        uint8_t hw_fps = (cycles > 0) ? (uint8_t)std::min<uint64_t>(255, 100000000ULL / cycles) : 0;
+        top->fps_in = hw_fps;
+        top->hud_en = 1;
+        for (int i = 0; i < 6; ++i) {
+            top->clk = 1; top->eval();
+            top->clk = 0; top->eval();
+        }
+        render_color_mapper_640x480(top, fb_pixels.data(), out_pixels.data());
+        std::string full_path = out_dir + "/" + name + ".ppm";
+        bool ok = save_ppm(full_path, out_pixels.data(), WIN_WIDTH, WIN_HEIGHT);
+        std::cout << "  [" << (ok ? "OK" : "FAIL") << "] " << full_path
+                  << " | cycles=" << cycles << " hw_fps=" << (int)hw_fps
+                  << " tool=" << (int)top->tool_shape
+                  << " surf=" << (int)top->surface_mode
+                  << " carve=(" << (int16_t)top->carve_x << "," << (int16_t)top->carve_y
+                  << "," << (int16_t)top->carve_z << ") R=" << (int16_t)top->carve_radius
+                  << std::endl;
+    };
+
+    // Frame 1: Default Sphere + HUD
+    step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    uint64_t c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    capture("01_sphere_hud", c);
+
+    // Frame 2: Sharp Box (D-Pad Left -> tool_shape = 1)
+    press_dpad_left();
+    c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    capture("02_box_default", c);
+
+    // Frame 3: Box moved toward center/lower-right shadow region & larger radius
+    for (int f = 0; f < 30; ++f) {
+        strobe ^= 1;
+        c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 255, 255, 128, 8, 0, strobe));
+    }
+    c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    capture("03_box_shadow_large", c);
+
+    // Reset with Circle button (bit 22)
+    strobe ^= 1;
+    step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, (1u << 22), strobe));
+    step_one_frame(top, fb_pixels.data(), neutral_pkt());
+
+    // Frame 4: Capsule (D-Pad Left x2 -> tool_shape = 2)
+    press_dpad_left();
+    press_dpad_left();
+    c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    capture("04_capsule_default", c);
+
+    // Frame 5: Capsule larger radius + deeper Z
+    for (int f = 0; f < 30; ++f) {
+        strobe ^= 1;
+        c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(0, 255, 255, 0, 8, 0, strobe));
+    }
+    c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    capture("05_capsule_large_deep", c);
+
+    // Frame 6: Torus (D-Pad Left x1 -> tool_shape = 3)
+    press_dpad_left();
+    c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    capture("06_torus_large_deep", c);
+
+    delete top;
+    return 0;
+}
+
+static int run_rings_sweep(const std::string& out_dir) {
+    std::cout << ">> Running Torus & Capsule R/Z black-rings sweep -> " << out_dir << std::endl;
+    Vsim_top* top = new Vsim_top;
+    std::vector<uint32_t> fb_pixels(FB_WIDTH * FB_HEIGHT, 0xFF101820u);
+    std::vector<uint32_t> out_pixels(WIN_WIDTH * WIN_HEIGHT, 0xFF000000u);
+
+    top->clk = 0;
+    top->reset = 1;
+    top->usb_data = 0;
+    top->drawX = 0;
+    top->drawY = 0;
+    top->fps_in = 0;
+    top->hud_en = 1;
+    top->fb_dout_b = 0;
+    for (int i = 0; i < 10; ++i) {
+        top->clk = !top->clk;
+        top->eval();
+    }
+    top->reset = 0;
+
+    uint8_t gp_strobe = 0;
+    uint8_t ms_strobe = 0;
+
+    auto clock_n = [&](int n) {
+        for (int i = 0; i < n; ++i) {
+            top->clk = 1; top->eval();
+            top->clk = 0; top->eval();
+        }
+    };
+    auto send_mouse = [&](int8_t dx, int8_t dy, uint8_t btns) {
+        ms_strobe ^= 1;
+        top->usb_data = ((uint64_t)ms_strobe << 25) |
+                        ((uint64_t)1 << 24) |
+                        ((uint64_t)btns << 16) |
+                        ((uint64_t)(uint8_t)dy << 8) |
+                        ((uint64_t)(uint8_t)dx);
+        clock_n(6);
+    };
+    auto set_pose = [&](int target_x, int target_y, int target_z, int target_r) {
+        // Move X/Y via mouse (no btn: x += dx, y -= dy)
+        for (int iter = 0; iter < 10; ++iter) {
+            int ex = target_x - (int)(int16_t)top->carve_x;
+            int ey = target_y - (int)(int16_t)top->carve_y;
+            if (ex == 0 && ey == 0) break;
+            int8_t dx = (int8_t)std::max(-100, std::min(100, ex));
+            int8_t dy = (int8_t)std::max(-100, std::min(100, -ey));
+            send_mouse(dx, dy, 0x00);
+        }
+        // Move Z via right button (z += dy)
+        for (int iter = 0; iter < 10; ++iter) {
+            int ez = target_z - (int)(int16_t)top->carve_z;
+            if (ez == 0) break;
+            int8_t dy = (int8_t)std::max(-100, std::min(100, ez));
+            send_mouse(0, dy, 0x02);
+        }
+        // Move R via middle button (r -= dy, clamped [26..218])
+        for (int iter = 0; iter < 10; ++iter) {
+            int er = target_r - (int)(int16_t)top->carve_radius;
+            if (er == 0) break;
+            int8_t dy = (int8_t)std::max(-100, std::min(100, -er));
+            send_mouse(0, dy, 0x04);
+        }
+    };
+    auto neutral_pkt = [&]() {
+        gp_strobe ^= 1;
+        return pack_gamepad_raw(128, 128, 128, 128, 8, 0, gp_strobe);
+    };
+    auto set_tool = [&](int target_tool) {
+        while ((int)top->tool_shape != target_tool) {
+            gp_strobe ^= 1;
+            step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 6, 0, gp_strobe));
+            step_one_frame(top, fb_pixels.data(), neutral_pkt());
+        }
+    };
+    auto capture = [&](const std::string& name) {
+        uint64_t c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+        uint8_t hw_fps = (c > 0) ? (uint8_t)std::min<uint64_t>(255, 100000000ULL / c) : 0;
+        top->fps_in = hw_fps;
+        top->hud_en = 1;
+        clock_n(6);
+        render_color_mapper_640x480(top, fb_pixels.data(), out_pixels.data());
+        std::string full_path = out_dir + "/" + name + ".ppm";
+        bool ok = save_ppm(full_path, out_pixels.data(), WIN_WIDTH, WIN_HEIGHT);
+        std::cout << "  [" << (ok ? "OK" : "FAIL") << "] " << name
+                  << " | hw_fps=" << (int)hw_fps
+                  << " tool=" << (int)top->tool_shape
+                  << " pos=(" << (int16_t)top->carve_x << "," << (int16_t)top->carve_y
+                  << "," << (int16_t)top->carve_z << ") R=" << (int16_t)top->carve_radius
+                  << std::endl;
+    };
+
+    // Warm up 1 frame
+    step_one_frame(top, fb_pixels.data(), neutral_pkt());
+
+    // Torus sweep (tool_shape = 3) centered at (0, 0) across sizes and Z depths
+    set_tool(3);
+    set_pose(0, 0, -240, 140); capture("ring_01_torus_r140_z-240");
+    set_pose(0, 0, -200, 180); capture("ring_02_torus_r180_z-200");
+    set_pose(0, 0, -160, 210); capture("ring_03_torus_r210_z-160");
+    set_pose(0, 0, -100, 180); capture("ring_04_torus_r180_z-100");
+    set_pose(0, 0, -256, 200); capture("ring_05_torus_r200_z-256");
+
+    // Capsule sweep (tool_shape = 2) centered at (0, 0) across sizes and Z depths
+    set_tool(2);
+    set_pose(0, 0, -220, 150); capture("ring_06_capsule_r150_z-220");
+    set_pose(0, 0, -160, 200); capture("ring_07_capsule_r200_z-160");
+    set_pose(0, 0, -100, 180); capture("ring_08_capsule_r180_z-100");
+
+    delete top;
+    return 0;
+}
+
 static SDL_GameController* open_first_controller() {
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
         if (SDL_IsGameController(i)) {
@@ -139,6 +425,17 @@ static SDL_GameController* open_first_controller() {
 
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
+
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--headless") == 0) {
+            std::string out_dir = (i + 1 < argc) ? argv[i + 1] : ".";
+            return run_headless_suite(out_dir);
+        }
+        if (std::strcmp(argv[i], "--sweep-rings") == 0) {
+            std::string out_dir = (i + 1 < argc) ? argv[i + 1] : ".";
+            return run_rings_sweep(out_dir);
+        }
+    }
 
     std::cout << "======================================================" << std::endl;
     std::cout << " HARPU 3D Raymarching Simulator (Verilator + SDL2)    " << std::endl;
@@ -162,7 +459,7 @@ int main(int argc, char** argv) {
 
     std::cout << "[2/4] Creating Window (" << WIN_WIDTH << "x" << WIN_HEIGHT << ")..." << std::flush;
     SDL_Window* window = SDL_CreateWindow(
-        "HARPU 3D Raymarching Hardware Preview [24-Bit TrueColor]",
+        "HARPU 3D Raymarching Hardware Preview [24-Bit TrueColor + HUD]",
         SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
         WIN_WIDTH, WIN_HEIGHT,
         SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE
@@ -186,16 +483,14 @@ int main(int argc, char** argv) {
         renderer,
         SDL_PIXELFORMAT_ARGB8888,
         SDL_TEXTUREACCESS_STREAMING,
-        FB_WIDTH, FB_HEIGHT
+        WIN_WIDTH, WIN_HEIGHT
     );
     std::cout << " OK." << std::endl;
 
-    uint32_t fb_pixels[FB_WIDTH * FB_HEIGHT];
-    for (int i = 0; i < FB_WIDTH * FB_HEIGHT; i++) {
-        fb_pixels[i] = 0xFF101820;
-    }
+    std::vector<uint32_t> fb_pixels(FB_WIDTH * FB_HEIGHT, 0xFF101820u);
+    std::vector<uint32_t> out_pixels(WIN_WIDTH * WIN_HEIGHT, 0xFF101820u);
 
-    SDL_UpdateTexture(texture, NULL, fb_pixels, FB_WIDTH * sizeof(uint32_t));
+    SDL_UpdateTexture(texture, NULL, out_pixels.data(), WIN_WIDTH * sizeof(uint32_t));
     SDL_RenderClear(renderer);
     SDL_RenderCopy(renderer, texture, NULL, NULL);
     SDL_RenderPresent(renderer);
@@ -207,6 +502,11 @@ int main(int argc, char** argv) {
     top->clk = 0;
     top->reset = 1;
     top->usb_data = 0;
+    top->drawX = 0;
+    top->drawY = 0;
+    top->fps_in = 0;
+    top->hud_en = 1;
+    top->fb_dout_b = 0;
     for (int i = 0; i < 10; i++) {
         top->clk = !top->clk;
         top->eval();
@@ -227,9 +527,12 @@ int main(int argc, char** argv) {
     auto last_render_time = std::chrono::steady_clock::now();
     int frames_rendered = 0;
     float current_fps = 0.0f;
+    uint64_t frame_cycles = 0;
+    uint8_t hw_fps = 0;
     const int BATCH_SIZE = 1024;
     const char* mode_names[4] = {"CARVE", "LIGHT", "CAM", "MODE3"};
     const char* surf_names[4] = {"SMOOTH", "GYROID", "ROCKY", "RIB"};
+    const char* tool_names[4] = {"SPH", "BOX", "CAP", "TOR"};
 
     while (running && !Verilated::gotFinish()) {
         SDL_Event event;
@@ -311,6 +614,13 @@ int main(int argc, char** argv) {
 
             if (top->frame_done) {
                 frame_done_flag = true;
+                if (frame_cycles > 0) {
+                    hw_fps = (uint8_t)std::min<uint64_t>(255, 100000000ULL / frame_cycles);
+                    top->fps_in = hw_fps;
+                }
+                frame_cycles = 0;
+            } else {
+                frame_cycles++;
             }
 
             top->clk = 0;
@@ -322,7 +632,8 @@ int main(int argc, char** argv) {
 
         if (frame_done_flag || (now - last_render_time) >= std::chrono::milliseconds(33)) {
             last_render_time = now;
-            SDL_UpdateTexture(texture, NULL, fb_pixels, FB_WIDTH * sizeof(uint32_t));
+            render_color_mapper_640x480(top, fb_pixels.data(), out_pixels.data());
+            SDL_UpdateTexture(texture, NULL, out_pixels.data(), WIN_WIDTH * sizeof(uint32_t));
             SDL_RenderClear(renderer);
             SDL_RenderCopy(renderer, texture, NULL, NULL);
             SDL_RenderPresent(renderer);
@@ -341,11 +652,12 @@ int main(int argc, char** argv) {
                 float cz = (float)(int16_t)top->carve_z / 256.0f;
                 float cr = (float)(int16_t)top->carve_radius / 256.0f;
 
-                char title[180];
+                char title[220];
                 snprintf(title, sizeof(title),
-                    "HARPU 3D | %.1f FPS | %s | %s | Mat:%u | Carve:[%.2f, %.2f, %.2f] R:%.2f %s",
-                    current_fps, mode_names[top->control_mode & 3], surf_names[top->surface_mode & 3],
-                    top->sphere_material & 3, cx, cy, cz, cr, top->carve_en ? "[ON]" : "[OFF]");
+                    "HARPU 3D | Sim:%.1f HW:%u FPS | %s | %s | %s | Mat:%u | Carve:[%.2f, %.2f, %.2f] R:%.2f %s",
+                    current_fps, (unsigned)hw_fps, mode_names[top->control_mode & 3], surf_names[top->surface_mode & 3],
+                    tool_names[top->tool_shape & 3], top->sphere_material & 3,
+                    cx, cy, cz, cr, top->carve_en ? "[ON]" : "[OFF]");
                 SDL_SetWindowTitle(window, title);
             }
         }

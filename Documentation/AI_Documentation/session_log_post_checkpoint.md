@@ -112,3 +112,51 @@ As of the Nov 20 Midpoint Checkpoint, HARPU is fully operational on physical AMD
   * `raymarch_core.sv` — Extended `pipe_*_r` to `[1:6]` with async `reset`, made `pipe_norm_* <= slot_norm_*[ray_tag_out]` unconditional to eliminate `CEA2` routing into shader DSPs, and pre-muxed `next_ray_dx/dy/dz` 1 cycle ahead of `issue_ptr` to remove 2 `LUT6` levels before the `S_MARCH` DSP MACC.
 * **[USER]** Re-ran Vivado synthesis & implementation: WNS improved from `-2.232 ns` (135 endpoints) to `-0.046 ns` (3 endpoints, TNS = `-0.105 ns`, all 3 on `sdf_scene.sv` `sqrt_inst/q_pipe[11] -> dist_out_reg`); directed agent to apply the final 2-line algebraic fold (simple timing-closure cleanup).
 * **[AGENT]** Folded `-radius` (Mode 2) and bevel `-16'sh0008` (Mode 3) into Cycle 3 (`g_sum`) in `sdf_scene.sv` and verified clean Verilator build (`mingw32-make -C sim all`, exit code 0).
+
+### Session: 2026-11-30 (HUD FPS Overlay Merge & BRAM/LUT Optimization)
+* **[USER]** Verified 120–128 FPS on physical Urbana FPGA hardware with closed timing; fixed 1-bit `anim_phase` truncation in `harpu_top.sv` and unsigned `drawX`/`drawY` crosshair overflow in `color_mapper.sv`; merged teammate's `origin/hud-fps-overlay` branch (`c5b6b5b`: `font_rom.sv`, `hex_to_bcd.sv`, `color_mapper.sv`), wired HUD ports in `harpu_top.sv`, and fixed `ly` row offset (`472 -> 464`).
+* **[AGENT]** Inspected `origin/hud-fps-overlay` diff prior to merge; identified 8× `font_rom` duplication risk against the 68.5/75 BRAM budget and `ly` offset bug. At user's explicit request, replaced the 8-instance `generate` loop in `color_mapper.sv` with a single shared `font_rom` indexed by `hud_rel_x[5:3]` (simple resource-deduplication refactor).
+
+### Session: 2026-12-01 (Part A: 4 Analytic Sculpting Primitives)
+* **[USER]** Implemented Part A (Sphere, Sharp Box, Capsule, Torus) reusing `carve_sqrt_inst` in `sdf_scene.sv`, added D-Pad Left `tool_shape` cycling in `carve_controller.sv`, plumbed `tool_shape` through `raymarch_core.sv` and `harpu_top.sv` (including `.tool_id(tool_shape)` on `color_mapper`), and fixed all review findings.
+* **[AGENT]** Reviewed Part A RTL (caught Stage 1 squaring `carve_diff` instead of `tx/ty/tz`, non-synthesizable `let` keyword in Vivado 2022.2, and missing resets on `tool_shape` and `carve_off_pipe`). At user's explicit request, wired `tool_shape` into `sim/sim_top.sv` and `sim/sim_main.cpp` (simple testbench plumbing) and rebuilt Verilator.
+* **[USER]** Verified all 4 sculpting primitives on monitor; reported glitchy box border and concentric rings; parameterized `math_sqrt.sv` (`STAGES = 12/11`, `Q3.8` clamp at `7.996`) and added Cycle 1 `r_tx/r_ty/r_tz` pipeline registers in `sdf_scene.sv` (preserving 14-cycle latency) to resolve the `-10.582 ns` Cycle 0 setup violation; also rotated Capsule to Y-axis, upgraded Torus `rho_xy` to 2-segment 16-gon, and fixed Gyroid `gz` animation seam (`anim_phase >> 1 -> anim_phase`).
+* **[AGENT]** Diagnosed `-10.582 ns` WNS (3,961 failing endpoints on `sdf_pos_y -> r_carve_sq_x1/A`, 22 levels) as root cause of hardware monitor glitches; reviewed parameterized `math_sqrt.sv` (caught 5 hardcoded-12 bit slices for `STAGES = 11`) and verified clean Verilator build.
+* **[USER]** Connected missing HUD ports (`hud_en`, `fps_in`, `control_mode`, `mode_in`, `material_in`) in `harpu_top.sv` and re-ran Vivado impl; reported cube/torus glitches and invisible HUD still present; directed agent to apply the `STAGES = 10` timing split and HUD margin/backdrop fix.
+* **[AGENT]** Diagnosed residual `-5.555 ns` WNS (121 failing endpoints, 14×`CARRY4` in Cycle 0 `r_tx_reg`) and HDMI overscan/contrast clipping on HUD (`y = 464..479`, white on sky blue). Applied simple timing-closure pipeline split and HUD positioning at user's explicit request:
+  * `math_sqrt.sv` — Generalized `STAGES < 12` saturation clamp (`INT_W = 2*STAGES - 8`) to support `STAGES = 10` (`Q2.8`, max `3.996`).
+  * `sdf_scene.sv` — Split tool pre-op across Cycle 1 (`r_cdx/y/z`, `r_ax/ay/az`) → Cycle 2 (`r_tx/ty/tz`, `carve_off_pipe[0]`) → Cycle 3 (`r_carve_sq_*`) → Cycles 4–13 (`carve_sqrt_inst #(.STAGES(10))`), preserving exact 14-cycle latency; verified clean Verilator build (`mingw32-make -C sim all`, exit code 0).
+  * `color_mapper.sv` — Moved HUD to safe top-left margin (`x = 16..79, y = 16..31`) with dark `24'h101820` backdrop behind white `hud_on` glyphs.
+
+### [2026-12-05] Verilator `color_mapper` + HUD Wiring & Headless Visual Verification
+- **[USER]** Confirmed `math_sqrt.sv` `generate if (STAGES < 12)` fix; asked to wire `color_mapper` (FPS HUD + crosshair) into the Verilator sim and add headless scripted-input visual capture so the agent can visually verify renders directly.
+- **[AGENT]** (Simple and repetitive testbench plumbing task, explicitly approved by user):
+  - Updated `sim/sim_top.sv` to instantiate `color_mapper` (`pixel_clk`, `drawX`, `drawY`, `fps_in`, `hud_en`, `fb_dout_b` -> `cm_red/green/blue`).
+  - Updated `sim/Makefile` to include `font_rom.sv`, `hex_to_bcd.sv`, and `color_mapper.sv`.
+  - Updated `sim/sim_main.cpp` to:
+    1. Render the full 640x480 `color_mapper` scanout (with live hardware-equivalent `hw_fps = 100M / cycles_per_frame` fed to `fps_in` and `hud_en = 1`) in both interactive SDL2 mode and `--headless <out_dir>` mode.
+    2. Inject scripted 64-bit DualSense gamepad packets (`pack_gamepad_raw`) across Sphere, Box, Box-in-shadow, Capsule, Deep/Large Capsule, and Deep/Large Torus.
+  - Rebuilt Verilator cleanly (`mingw32-make -C sim clean all`, 14 modules, exit code 0) and ran `Vsim_top.exe --headless`.
+  - Visually inspected all 6 rendered 640x480 PNG frames (`read_file`):
+    - **HUD:** Crisp `FPS 124`–`129` rendered in top-left dark backdrop (`HUD_X0 = 48, HUD_Y0 = 24`).
+    - **Torus & Capsule:** Concentric black rings completely eliminated by the 24-bit `Q8.16` `math_sqrt.sv` fix.
+    - **Box:** Corrupted outer square artifact completely eliminated; identified remaining ~6 px soft bevel highlight along sharp 90° edges caused by `NORM_EPS = 16'sh0008` (0.03125) in `raymarch_core.sv` L216 (can be tightened to `16'sh0002` or `16'sh0003` now that `math_sqrt` has full `Q8.16` precision).
+
+---
+### 2026-12-05 — Simulator HUD + Headless Visual Verification Harness
+- **[USER]** Asked why the Verilator simulator didn't display the FPS HUD and requested hooking into the simulator to visually test and simulate gamepad inputs.
+- **[AGENT]** (Simple/repetitive testbench plumbing explicitly requested by user):
+  - Wired `color_mapper.sv` + `font_rom.sv` + `hex_to_bcd.sv` into `sim/sim_top.sv` and `sim/Makefile`.
+  - Upgraded `sim/sim_main.cpp` so interactive SDL2 mode renders the full 640×480 `color_mapper` output (crosshair + 100 MHz hardware-equivalent `FPS` HUD) and added `--headless <out_dir>` scripted DualSense capture mode.
+  - Built and ran `--headless` across 6 scripted frames (`01_sphere_hud` through `06_torus_large_deep`, 124–129 HW FPS) and visually inspected the rendered PNGs:
+    - **Verified FIXED:** Top-left `FPS 128` HUD renders cleanly; Capsule & Torus concentric black rings are completely gone.
+    - **Root Cause Found for Box Outer Bright Frame:** Visual inspection of `02_box_default.png` and `03_box_shadow_large.png` revealed the ~6 px bright rim outside the Box's left/bottom edges is caused by `NORM_EPS = 16'sh0008` in `raymarch_core.sv` L216 bleeding the inside box wall's `+X`/`+Y` normal ~6 pixels onto the outer sphere surface.
+
+---
+### 2026-12-05 — Final Theme Lock (*Sword of the Sea*) & Final Sprint Technical Specification
+- **[USER]** Evaluated showcase competitiveness against TA-section projects (from-scratch N64, SNES/NES, Mac II, Intellivision) and locked the final game theme: a vibrant *Sword of the Sea*-inspired 3D SDF hover-surfing, dynamic wave/monolith sculpting, and desert-to-ocean restoration game.
+- **[AGENT]** Performed hardware feasibility & performance analysis (RGB565 BRAM savings freeing ~17 BRAM36 blocks, 1-core vs. 2-core 32-ray wavefront FPS math, zero-bounce Fresnel/SSS water shading, direct-mapped $16\times16\times16$ spatial bins, 0-FPS-cost skybox mountain/ruin silhouettes, and post-hit wake/shockwave VFX).
+- **[AGENT]** Created comprehensive final sprint technical specification at `Documentation/harpu_final_tech_spec.md` detailing the 5-day execution plan (Dec 5 – Dec 10) and hardware/software architecture.
+- **[AGENT]** Updated `Documentation/master_continue_prompt.md` for final sprint thread handoffs referencing `agent_rules.md`, `harpu_final_tech_spec.md`, and `session_log_post_checkpoint.md`.
+- **[USER]** Evaluated raw `640×480` feasibility and added 2D Bilinear Scanout Upscaling (`320×240 → 640×480`, 1 BRAM line buffer in `color_mapper.sv`) to Day 1 of the spec.
+- **[AGENT]** Updated `Documentation/harpu_final_tech_spec.md` and `Documentation/master_continue_prompt.md` to include the 2D Bilinear Scanout Upscaler in Day 1.

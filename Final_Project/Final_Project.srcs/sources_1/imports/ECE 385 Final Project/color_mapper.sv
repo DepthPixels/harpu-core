@@ -141,36 +141,35 @@ module color_mapper (
         carr[12] = 7'h20; char_x0[12] = hud_x+96;*/
     end
     
-    wire [7:0] glyph [0:num_char-1];
-    logic ink [0:num_char-1];
-    
-    generate //Run for each cell
-        for (genvar i=0;i<num_char;i++)begin : gen_cell
-            logic [10:0] lx,ly;
-            logic [3:0] row;
-            logic [2:0] col;
-            logic inner;
-            logic [10:0] font_addr; 
-            assign inner = (drawX >= char_x0[i]) && (drawX < char_x0[i]+8) && (drawY >= 10'd464) && (drawY < 10'd480);
-            assign lx = {1'b0, drawX} - {1'b0, char_x0[i]}; 
-            assign ly = {1'b0, drawY} - 10'd472; // Up 3 - finds bounds
-            
-            assign col = lx[2:0];
-            assign row = ly[3:0];
-            assign font_addr = {carr[i],row};
-            assign ink[i] = inner && glyph[i][7-col];
-            
-            font_rom u_font (.addr(font_addr), .data(glyph[i]));
-        end
-    endgenerate
-            
-    //is the hud on
-    logic hud_on;
-    always_comb begin
-        hud_on = 1'b0;
-        for (int i=0;i<num_char;i++)
-            hud_on = hud_on | ink[i];
-    end
+    // Single shared font_rom instance (safe top-left margin to avoid HDMI overscan + dark backdrop)
+    localparam logic [9:0] HUD_X0 = 10'd48;
+    localparam logic [9:0] HUD_Y0 = 10'd24;
+    localparam logic [9:0] HUD_W  = 10'(8 * num_char);
+    localparam logic [9:0] HUD_H  = 10'd16;
+
+    logic        hud_inner;
+    logic [9:0]  hud_rel_x, hud_rel_y;
+    logic [2:0]  hud_char_idx;
+    logic [2:0]  hud_col;
+    logic [3:0]  hud_row;
+    logic [10:0] hud_font_addr;
+    logic [7:0]  hud_glyph;
+    logic        hud_on;
+
+    assign hud_inner     = (drawX >= HUD_X0) && (drawX < (HUD_X0 + HUD_W)) && (drawY >= HUD_Y0) && (drawY < (HUD_Y0 + HUD_H));
+    assign hud_rel_x     = drawX - HUD_X0;
+    assign hud_rel_y     = drawY - HUD_Y0;
+    assign hud_char_idx  = hud_rel_x[5:3];
+    assign hud_col       = hud_rel_x[2:0];
+    assign hud_row       = hud_rel_y[3:0];
+    assign hud_font_addr = {carr[hud_char_idx], hud_row};
+
+    font_rom u_font (
+        .addr(hud_font_addr),
+        .data(hud_glyph)
+    );
+
+    assign hud_on = hud_inner && hud_glyph[3'd7 - hud_col];
 
     always_comb begin
         if ((drawX < 10'd640) && (drawY < 10'd480)) begin
@@ -178,6 +177,8 @@ module color_mapper (
                 {red, green, blue} = ~dout_b;
             end else if (hud_on && hud_en) begin
                 {red, green, blue} = 24'hFFFFFF;
+            end else if (hud_inner && hud_en) begin
+                {red, green, blue} = 24'h101820;
             end else begin
                 {red, green, blue} = dout_b;
                 
