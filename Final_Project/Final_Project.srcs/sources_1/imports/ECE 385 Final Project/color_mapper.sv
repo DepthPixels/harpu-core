@@ -19,17 +19,23 @@ module color_mapper (
     // BRAM Port B Read Interface
     output logic [16:0] address_b,
     output logic        ena_b,
-    input  logic [23:0] dout_b,
+    input  logic [15:0] dout_b,
 
     // RGB Output to hdmi_tx_0 (8-bit per channel TrueColor)
-    output logic [7:0]  red,
-    output logic [7:0]  green,
-    output logic [7:0]  blue
+    output logic [4:0]  red,
+    output logic [5:0]  green,
+    output logic [4:0]  blue
 );
 
     logic [9:0] next_x;
-    logic [8:0] fb_x;
-    logic [7:0] fb_y;
+    logic [8:0] tx;
+    logic [7:0] ty;
+    logic [8:0] lb_rd_addr;
+    logic [9:0] next_y;
+    logic [8:0] fetch_x;
+    logic [7:0] fetch_y;
+    logic [15:0] line_buf [0:319];
+    logic [15:0] lb_dout;
 
     // Overlay stuff
     logic signed [15:0] x_0, y_0, R, delta_x, delta_y, x_r_diff, y_r_diff;
@@ -60,15 +66,48 @@ module color_mapper (
     // Compensate for 1-cycle BRAM read latency by pre-fetching next pixel
     assign next_x = (drawX < 10'd639) ? (drawX + 10'd1) : 10'd0;
 
-    // 2x Pixel Upscaler: divide screen coordinates by 2
-    // 640x480 -> 320x240
-    assign fb_x = next_x[9:1]; // 0 to 319
-    assign fb_y = drawY[9:1];  // 0 to 239
+    // Prefetching stuff
+    assign tx = drawX[9:1];
+    assign ty = (drawY[0] == 0) ? drawY[8:1] : (drawY[8:1] + 1 > 239) ? 8'd239 : drawY[8:1] + 1;
 
-    // Linear Address: fb_y * 320 + fb_x
+    // fb_y * 320 + fb_x
     // (fb_y << 8) + (fb_y << 6) + fb_x = 256*y + 64*y + x = 320*y + x
-    assign address_b = ({1'b0, fb_y, 8'b0} + {3'b0, fb_y, 6'b0}) + {8'b0, fb_x};
-    assign ena_b     = 1'b1;
+    always_comb begin
+        if (drawX == 10'd799) begin
+            next_y = (drawY == 10'd524) ? 10'd0 : (drawY + 10'd1);
+            fetch_x = 9'd0;
+            fetch_y = (next_y[0] == 1'b0) ? next_y[8:1] : ((next_y[8:1] >= 8'd239) ? 8'd239 : (next_y[8:1] + 8'd1));
+            lb_rd_addr = 9'd0;
+        end else begin
+            next_y = drawY;
+            fetch_x = (tx >= 9'd319) ? 9'd319 : (tx + 9'd1);
+            fetch_y = ty;
+        end
+
+        address_b  = ({1'b0, fetch_y, 8'b0} + {3'b0, fetch_y, 6'b0}) + {8'b0, fetch_x};
+        lb_rd_addr = fetch_x;
+        ena_b      = 1'b1;
+    end
+
+    logic [15:0] cur_lb;
+    logic [15:0] cur_fb;
+
+    always_ff @(posedge pixel_clk) begin
+        if (reset) begin
+            cur_fb <= 16'd0;
+            cur_lb <= 16'd0;
+            lb_dout <= 16'd0;
+        end else if (drawX[0] == 1'b0) begin
+            cur_fb <= dout_b;
+            cur_lb <= lb_dout;
+            if (drawY[0] == 1'b0 && drawX < 10'd640 && drawY < 10'd480) begin
+                line_buf[tx] <= dout_b;
+            end
+            lb_dout <= line_buf[lb_rd_addr];
+        end else begin
+            lb_dout <= line_buf[lb_rd_addr];
+        end
+    end
     
     //HUD Overlay
     parameter int num_char = 8; //Edit for bigger bounds - set to 8 as initial
@@ -171,20 +210,71 @@ module color_mapper (
 
     assign hud_on = hud_inner && hud_glyph[3'd7 - hud_col];
 
+    logic [4:0] r_fb, r_cur_fb, r_lb, r_cur_lb, r_out;
+    logic [5:0] g_fb, g_cur_fb, g_lb, g_cur_lb, g_out;
+    logic [4:0] b_fb, b_cur_fb, b_lb, b_cur_lb, b_out;
+    logic [15:0] bg_rgb;
+
     always_comb begin
+        r_fb = dout_b[15:11];
+        g_fb = dout_b[10:5];
+        b_fb = dout_b[4:0];
+
+        r_cur_fb = cur_fb[15:11];
+        g_cur_fb = cur_fb[10:5];
+        b_cur_fb = cur_fb[4:0];
+
+        r_lb = lb_dout[15:11];
+        g_lb = lb_dout[10:5];
+        b_lb = lb_dout[4:0];
+
+        r_cur_lb = cur_lb[15:11];
+        g_cur_lb = cur_lb[10:5];
+        b_cur_lb = cur_lb[4:0];
+
+        // Bilinear Mixing
+        case ({drawY[0], drawX[0]})
+            2'b00: begin
+                r_out = r_fb;
+                g_out = g_fb;
+                b_out = b_fb;
+            end
+            2'b01: begin
+                r_out = 5'(({1'b0, r_cur_fb} + {1'b0, r_fb}) >> 1);
+                g_out = 6'(({1'b0, g_cur_fb} + {1'b0, g_fb}) >> 1);
+                b_out = 5'(({1'b0, b_cur_fb} + {1'b0, b_fb}) >> 1);
+            end
+            2'b10: begin
+                r_out = 5'(({1'b0, r_lb} + {1'b0, r_fb}) >> 1);
+                g_out = 6'(({1'b0, g_lb} + {1'b0, g_fb}) >> 1);
+                b_out = 5'(({1'b0, b_lb} + {1'b0, b_fb}) >> 1);
+            end
+            2'b11: begin
+                r_out = 5'(({2'b0, r_cur_lb} + {2'b0, r_lb} + {2'b0, r_cur_fb} + {2'b0, r_fb} + 7'd2) >> 2);
+                g_out = 6'(({2'b0, g_cur_lb} + {2'b0, g_lb} + {2'b0, g_cur_fb} + {2'b0, g_fb} + 8'd2) >> 2);
+                b_out = 5'(({2'b0, b_cur_lb} + {2'b0, b_lb} + {2'b0, b_cur_fb} + {2'b0, b_fb} + 7'd2) >> 2);
+            end
+            default: begin
+                r_out = 5'd0;
+                g_out = 6'd0;
+                b_out = 5'd0;
+            end
+        endcase
+
+        bg_rgb = {r_out, g_out, b_out};
+
         if ((drawX < 10'd640) && (drawY < 10'd480)) begin
             if (is_crosshair || is_corner) begin
-                {red, green, blue} = ~dout_b;
+                {red, green, blue} = ~bg_rgb;
             end else if (hud_on && hud_en) begin
-                {red, green, blue} = 24'hFFFFFF;
+                {red, green, blue} = 16'hFFFF;
             end else if (hud_inner && hud_en) begin
-                {red, green, blue} = 24'h101820;
+                {red, green, blue} = 16'h10C4;
             end else begin
-                {red, green, blue} = dout_b;
-                
+                {red, green, blue} = bg_rgb;
             end
         end else begin
-            {red, green, blue} = 24'h000000;
+            {red, green, blue} = 16'h0000;
         end
     end
 

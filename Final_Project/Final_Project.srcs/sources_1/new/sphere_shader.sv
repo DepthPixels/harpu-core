@@ -14,20 +14,21 @@ module sphere_shader (
     input  logic signed [15:0] half_z,
     input  logic        [1:0]  sphere_material,
     input  logic        [8:0]  ao_in,
-    output logic        [23:0] shaded_output
+    output logic        [15:0] shaded_output
 );
 
-    /*
-    // Direction to light source: [0.5, 0.6, -0.625] normalized in Q8.8
-    localparam logic signed [15:0] LIGHT_DIR_X = 16'sh0080;
-    localparam logic signed [15:0] LIGHT_DIR_Y = 16'sh0099;
-    localparam logic signed [15:0] LIGHT_DIR_Z = 16'shFF60;
 
-    // Blinn-Phong Half-vector: (L + V) / |L + V| with V = [0, 0, -1]
-    localparam logic signed [15:0] HALF_X = 16'sh0047; // +0.277
-    localparam logic signed [15:0] HALF_Y = 16'sh0055; // +0.333
-    localparam logic signed [15:0] HALF_Z = 16'shFF19; // -0.901
-    */
+    // Function defs
+    function automatic logic [7:0] clamp(input logic signed [15:0] val, input logic signed [15:0] low, input logic signed [15:0] high);
+        logic signed [15:0] temp;
+        temp = (val < low) ? low : ((val > high) ? high : val);
+        return temp;
+    endfunction
+    function automatic logic signed [8:0] clamp9(input logic signed [8:0] val, input logic signed [8:0] low, input logic signed [8:0] high);
+        logic signed [8:0] temp;
+        temp = (val < low) ? low : ((val > high) ? high : val);
+        return temp;
+    endfunction
 
 
     //
@@ -192,13 +193,12 @@ module sphere_shader (
     //
 
     logic        [7:0]  specular;
-    logic        [7:0]  diffuse;
-    logic        [8:0]  r_add, g_add, b_add, r_sum, g_sum, b_sum;
+    logic        [7:0]  t; // diffuse factor
     logic        [7:0]  r_base, g_base, b_base;
-    logic        [7:0]  r_base_c, g_base_c, b_base_c;
+    logic        [8:0]  r_sum, g_sum, b_sum;
+    logic signed [8:0]  r_delta, g_delta, b_delta;
+    logic        [7:0]  r_lit, g_lit, b_lit, r_shadow, g_shadow, b_shadow;
     logic        [7:0]  red, green, blue;
-
-    localparam logic [7:0] AMBIENT_24 = 8'd48; // Ambient base in 8-bit
 
     always_comb begin
         if (st4_spec_valid) begin
@@ -207,55 +207,63 @@ module sphere_shader (
             specular = 8'd0;
         end
 
-        diffuse = (st4_dot >= 16'sh0100) ? 8'd255 : ((st4_dot > 16'sh0000) ? st4_dot[7:0] : 8'd0);
-
-        r_add = 9'b0;
-        g_add = 9'b0;
-        b_add = 9'b0;
+        t = clamp(st4_dot - (st4_dot >>> 2) + 64, 0, 255);
+        //diffuse = (st4_dot >= 16'sh0100) ? 8'd255 : ((st4_dot > 16'sh0000) ? st4_dot[7:0] : 8'd0);
 
         case (sphere_material)
             2'b00: begin
-                // Orange / Terracotta
-                r_add  = 9'(AMBIENT_24) + 9'(diffuse);
-                r_base = (r_add > 9'd255) ? 8'd255 : r_add[7:0];
-                g_base = diffuse >> 2;
-                b_base = 8'd0;
+                // Terracotta
+                r_lit = 8'd255;
+                g_lit = 8'd135;
+                b_lit = 8'd25;
+                r_shadow = 8'd58;
+                g_shadow = 8'd22;
+                b_shadow = 8'd62;
             end
             2'b01: begin
                 // Turquoise
-                r_add  = 9'd24 + 9'(diffuse >> 1) + 9'(diffuse >> 4);
-                r_base = (r_add > 9'd255) ? 8'd255 : r_add[7:0];
-                g_add  = 9'd42 + 9'(diffuse);
-                g_base = (g_add > 9'd255) ? 8'd255 : g_add[7:0];
-                b_add  = 9'd40 + 9'(diffuse);
-                b_base = (b_add > 9'd255) ? 8'd255 : b_add[7:0];
+                r_lit = 8'd40;
+                g_lit = 8'd235;
+                b_lit = 8'd220;
+                r_shadow = 8'd10;
+                g_shadow = 8'd42;
+                b_shadow = 8'd74;
             end
             2'b10: begin
                 // Blue / Cobalt
-                r_add  = 9'd16 + 9'(diffuse >> 2);
-                r_base = (r_add > 9'd255) ? 8'd255 : r_add[7:0];
-                g_base = diffuse >> 1;
-                b_add  = 9'(AMBIENT_24) + 9'(diffuse);
-                b_base = (b_add > 9'd255) ? 8'd255 : b_add[7:0];
+                r_lit = 8'd35;
+                g_lit = 8'd125;
+                b_lit = 8'd255;
+                r_shadow = 8'd14;
+                g_shadow = 8'd22;
+                b_shadow = 8'd68;
             end
             2'b11: begin
                 // Grey
-                r_add  = 9'd30 + 9'(diffuse >> 1) + 9'(diffuse >> 2);
-                r_base = (r_add > 9'd255) ? 8'd255 : r_add[7:0];
-                g_base = (r_add > 9'd255) ? 8'd255 : r_add[7:0];
-                b_add  = 9'd32 + 9'(diffuse >> 1) + 9'(diffuse >> 2);
-                b_base = (b_add > 9'd255) ? 8'd255 : b_add[7:0];
+                r_lit = 8'd215;
+                g_lit = 8'd202;
+                b_lit = 8'd182;
+                r_shadow = 8'd36;
+                g_shadow = 8'd44;
+                b_shadow = 8'd68;
             end
             default: begin
-                r_base = 8'd0;
-                g_base = 8'd0;
-                b_base = 8'd0;
+                r_lit = 8'd0;
+                g_lit = 8'd0;
+                b_lit = 8'd0;
+                r_shadow = 8'd0;
+                g_shadow = 8'd0;
+                b_shadow = 8'd0;
             end
         endcase
 
-        r_base_c = r_base;
-        g_base_c = g_base;
-        b_base_c = b_base;
+        r_delta = clamp9($signed({1'b0, r_lit}) - $signed({1'b0, r_shadow}), -255, 255);
+        g_delta = clamp9($signed({1'b0, g_lit}) - $signed({1'b0, g_shadow}), -255, 255);
+        b_delta = clamp9($signed({1'b0, b_lit}) - $signed({1'b0, b_shadow}), -255, 255);
+
+        r_base = $unsigned(8'($signed({1'b0, r_shadow}) + 9'((18'(r_delta) * 18'($signed({1'b0, t}))) >>> 8)));
+        g_base = $unsigned(8'($signed({1'b0, g_shadow}) + 9'((18'(g_delta) * 18'($signed({1'b0, t}))) >>> 8)));
+        b_base = $unsigned(8'($signed({1'b0, b_shadow}) + 9'((18'(b_delta) * 18'($signed({1'b0, t}))) >>> 8)));
     end
 
     //
@@ -272,9 +280,9 @@ module sphere_shader (
             st5_specular <= 8'd0;
             st5_ao       <= 9'd0;
         end else begin
-            st5_r_base   <= r_base_c;
-            st5_g_base   <= g_base_c;
-            st5_b_base   <= b_base_c;
+            st5_r_base   <= r_base;
+            st5_g_base   <= g_base;
+            st5_b_base   <= b_base;
             st5_specular <= specular;
             st5_ao       <= st4_ao;
         end
@@ -292,7 +300,7 @@ module sphere_shader (
         green = (g_sum > 9'd255) ? 8'd255 : g_sum[7:0];
         blue  = (b_sum > 9'd255) ? 8'd255 : b_sum[7:0];
 
-        shaded_output = {red, green, blue};
+        shaded_output = {red[7:3], green[7:2], blue[7:3]};
     end
 
 endmodule

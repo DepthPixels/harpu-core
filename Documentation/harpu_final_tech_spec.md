@@ -69,8 +69,12 @@ All scene elements evaluate deterministically in $Q8.8$ fixed-point within the 1
 5. **Swirling / Leaping Fish Band (1 SDF Term, 0 BRAM):** Domain-repeated stretched Capsule with `anim_phase` sine tail wiggle, strictly gated to flooded zones and a thin vertical band (`0.4 < pos_y < 2.2`, `ray_t < 6.0`).
 6. **Colossal Sky Manta (1 SDF Term, Day 4 Stretch):** Sine-waving Capsule + flattened ellipsoid wings circling high overhead (`pos_y > 3.5`), casting a giant moving shadow across the dunes below.
 
-### C. Lighting, Translucent Water & Real-Time Shadows (`raymarch_core.sv` & `sphere_shader.sv`)
-* **4-Tap Tetrahedral Normals + 1-Tap Crevice AO:** Already implemented; tighten `NORM_EPS` (`16'sh0008 → 16'sh0003`) for razor-sharp monolith edges.
+### C. Lighting, Translucent Water & Real-Time Shadows (`raymarch_core.sv`, `vec3_normalize.sv`, `sphere_shader.sv`)
+* **Priority #1 — Smooth High-Precision Normals & Hemisphere Shading (Fixes Specular Blotching):**
+  * **Higher-Precision `sdf_dist` (`Q8.8` → `Q6.10` / `Q5.11`):** Retain 2–3 extra fractional bits from the 24-bit `Q8.16` radicand in `math_sqrt.sv` / `sdf_scene.sv` so 4-tap tetrahedral gradients jump from ~5 bits (~32 counts) to 7–8 bits/axis (128–256 counts), eliminating `(N·H)^8` specular blotching and enabling tighter `NORM_EPS` (`16'sh0003`–`16'sh0004`).
+  * **256-Entry `inv_sqrt_rom` (`vec3_normalize.sv`):** Expand from 64 entries (`[16..63]`, ~1.5% step error) to 256 entries (`m[7:0]`, ~0.3% error, 0 BRAM).
+  * **Stylized Hemisphere Lighting (`sphere_shader.sv`):** Replace clipping `AMBIENT + diffuse` with non-clipping `lerp(cool_sky_shadow, warm_sunlit_albedo, diffuse)` so shadows have painterly color rather than muddy black. For rolling dunes/waves, use exact analytical normals `[-cos(x), 1, sin(z)]` from `lut_sincos.sv` for 100% noise-free shading and +25% FPS.
+* **4-Tap Tetrahedral Normals + 1-Tap Crevice AO:** Used on CSG monuments, ruins, corals, and carved cavities.
 * **Real-Time Cast Shadows (`S_SHADOW`):** Extra FSM state after `S_AO` reusing `sdf_scene.sv` to march 6–8 steps toward `light_dir` (skipped for pixels in deep fog `t > 4.5` to preserve FPS).
 * **Fake Translucent Water (0 Extra Bounces):**
   * **Fresnel (`1 - |N · V|`):** Steep angles reveal deep emerald-teal / submerged sand tint; grazing angles reflect bright sky cyan/gold + high Blinn-Phong `(N·H)^8` sun glints.
@@ -106,7 +110,7 @@ All scene elements evaluate deterministically in $Q8.8$ fixed-point within the 1
 
 | Day | Target Milestone | Verification Gate |
 | :--- | :--- | :--- |
-| **Day 1 (Dec 5–6)** | **RGB565 Migration** + **2D Bilinear Scanout Upscaler (`color_mapper.sv`, 1 BRAM)** + **3D Surf Camera (`ray_gen.sv`)** + **Rolling Dune/Wave SDF** + **Sky/Sun/Mountain Horizon** + **Sand→Fresnel Ocean Shader** | Headless Verilator PNGs + Hardware 60+ FPS check; BRAM < 72% |
+| **Day 1 (Dec 5–6)** | **Priority #1 Lighting Fix (`Q6.10`/`Q5.11` `sdf_dist` + 256-entry `inv_sqrt_rom` + Hemisphere Shader)** + **RGB565 Migration** + **2D Bilinear Scanout Upscaler (`color_mapper.sv`, 1 BRAM)** + **3D Surf Camera (`ray_gen.sv`)** + **Rolling Dune/Wave SDF** + **Sky/Sun/Mountain Horizon** | Headless Verilator PNGs confirm silky-smooth lighting (zero specular blotches) + Hardware 60+ FPS check; BRAM < 72% |
 | **Day 2 (Dec 7)** | **Rising Tilted Monument (`smin` water-wash)** + **Persistent CSG & Direct-Mapped $16^3$ Spatial Bins** (fallback: 8–12 FF edits) + **Wake & Landing Shockwave VFX** | Verilator interactive surf + carve + raise ramp verified |
 | **Day 3 (Dec 8)** | **Real-Time Cast Shadows (`S_SHADOW`)** + **Blooming Gyroid Corals** + **1-Term Swimming Fish Band** + **Live Heatmap/Normal Debug Toggle** | Verilator PNGs + Hardware build check |
 | **Day 4 (Dec 9)** | **MicroBlaze Surf Physics & 5-Gate Tutorial Loop** + **Water Canal Boost** + **Sky Manta** + **Scanout Spray Flecks** + **Merge Teammate's PWM Audio** + **Dual-Core check (if < 60 FPS)** | Full playable 90-second game loop on physical Urbana board |

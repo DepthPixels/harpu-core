@@ -77,17 +77,10 @@ module vec3_normalize(
     logic [15:0] s2_inv_m; // Q0.16 inverse sqrt
     logic bypass; // Bypass for zero vector
 
-    // Q0.16 Inverse Rom: round(65536 / sqrt((idx + 0.5) / 16.0)) for idx in [16..63]
-    localparam logic [15:0] inv_sqrt_rom [64] = '{
-        16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF,
-        16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF, 16'hFFFF,
-        16'hFC17, 16'hF4C8, 16'hEE13, 16'hE7E4, 16'hE22A, 16'hDCD7, 16'hD7E1, 16'hD33C,
-        16'hCEE1, 16'hCAC8, 16'hC6EB, 16'hC345, 16'hBFD0, 16'hBC89, 16'hB96B, 16'hB673,
-        16'hB39F, 16'hB0EC, 16'hAE56, 16'hABDD, 16'hA97E, 16'hA738, 16'hA508, 16'hA2EE,
-        16'hA0E8, 16'h9EF5, 16'h9D13, 16'h9B42, 16'h9981, 16'h97CF, 16'h962B, 16'h9494,
-        16'h930A, 16'h918C, 16'h9019, 16'h8EB1, 16'h8D53, 16'h8C00, 16'h8AB5, 16'h8974,
-        16'h883B, 16'h870B, 16'h85E2, 16'h84C1, 16'h83A7, 16'h8293, 16'h8187, 16'h8081
-    };
+    lut_inv_sqrt_vec3 u_inv_sqrt_vec3 (
+        .addr(m),
+        .dout(inv_m_comb)
+    );
 
     always_comb begin
         msb = 5'b0;
@@ -102,7 +95,6 @@ module vec3_normalize(
         end else begin
             m = 8'(S << (6 - {even_shift_comb, 1'b0}));
         end
-        inv_m_comb = inv_sqrt_rom[m[7:2]];
     end
 
     always_ff @(posedge clk or posedge reset) begin

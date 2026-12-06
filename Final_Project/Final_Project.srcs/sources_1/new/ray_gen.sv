@@ -8,6 +8,11 @@ module ray_gen (
     input  logic [9:0]  drawY,
     input  logic        in_valid,
 
+    input  logic [7:0]  cam_yaw,
+    input  logic [7:0]  cam_pitch,
+    input  logic [7:0]  cam_roll,
+    input  logic        fpv_boost,
+
     output logic signed [15:0] ray_dir_x,
     output logic signed [15:0] ray_dir_y,
     output logic signed [15:0] ray_dir_z,
@@ -27,8 +32,8 @@ module ray_gen (
         diff_x = $signed({6'd0, drawX}) - 16'd160;
         diff_y = 16'd120 - $signed({6'd0, drawY});
 
-        u_val = 16'((32'(diff_x) * 32'(16'sh0222)) >>> 8);
-        v_val = 16'((32'(diff_y) * 32'(16'sh0222)) >>> 8);
+        u_val = 16'((32'(diff_x) * 32'((fpv_boost) ? 16'sh0258 : 16'sh0222)) >>> 8);
+        v_val = 16'((32'(diff_y) * 32'((fpv_boost) ? 16'sh0258 : 16'sh0222)) >>> 8);
     end
 
     always_ff @(posedge clk or posedge reset) begin: UV_REGS
@@ -41,6 +46,47 @@ module ray_gen (
             r1_u <= u_val;
             r1_v <= v_val;
             r1_valid <= in_valid;
+        end
+    end
+
+    logic signed [15:0] sin_y_comb, cos_y_comb, sin_y, cos_y;
+    logic signed [15:0] sin_p_comb, cos_p_comb, sin_p, cos_p;
+    logic signed [15:0] sin_r_comb, cos_r_comb, sin_r, cos_r;
+
+    lut_sincos cam_yaw_sincos (
+        .theta  (cam_yaw),
+        .sin_out(sin_y_comb),
+        .cos_out(cos_y_comb)
+    );
+
+    lut_sincos cam_pitch_sincos (
+        .theta  (cam_pitch),
+        .sin_out(sin_p_comb),
+        .cos_out(cos_p_comb)
+    );
+
+    lut_sincos cam_roll_sincos (
+        .theta  (cam_roll),
+        .sin_out(sin_r_comb),
+        .cos_out(cos_r_comb)
+    );
+
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            sin_y <= 16'd0;
+            cos_y <= 16'd0;
+            sin_p <= 16'd0;
+            cos_p <= 16'd0;
+            sin_r <= 16'd0;
+            cos_r <= 16'd0;
+        end
+        else begin
+            sin_y <= sin_y_comb;
+            cos_y <= cos_y_comb;
+            sin_p <= sin_p_comb;
+            cos_p <= cos_p_comb;
+            sin_r <= sin_r_comb;
+            cos_r <= cos_r_comb;
         end
     end
 
@@ -188,18 +234,50 @@ module ray_gen (
         d_hat_z = 16'((32'(r4b_dz) * 32'($signed({1'b0, r4b_inv_norm}))) >>> 16);
     end
 
-    always_ff @(posedge clk or posedge reset) begin: NORMALIZED_DIRECTION_REGS
+    // Stage 6 Camera Roll
+    logic signed [15:0] x1, x2, y1, y2, z1, z2;
+    logic               r6_valid, r7_valid;
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            x1 <= 16'd0;
+            y1 <= 16'd0;
+            z1 <= 16'd0;
+            r6_valid <= 1'b0;
+        end else begin
+            x1 <= 16'((32'(d_hat_x) * 32'(cos_r) - 32'(d_hat_y) * 32'(sin_r)) >>> 8);
+            y1 <= 16'((32'(d_hat_x) * 32'(sin_r) + 32'(d_hat_y) * 32'(cos_r)) >>> 8);
+            z1 <= d_hat_z;
+            r6_valid <= r4b_valid;
+        end
+    end
+
+    // Stage 7 Camera Pitch
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            x2 <= 16'd0;
+            y2 <= 16'd0;
+            z2 <= 16'd0;
+            r7_valid <= 1'b0;
+        end else begin
+            x2 <= x1;
+            y2 <= 16'((32'(y1) * 32'(cos_p) - 32'(z1) * 32'(sin_p)) >>> 8);
+            z2 <= 16'((32'(y1) * 32'(sin_p) + 32'(z1) * 32'(cos_p)) >>> 8);
+            r7_valid <= r6_valid;
+        end
+    end
+
+    // Stage 8 Camera Yaw
+    always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
             ray_dir_x <= 16'd0;
             ray_dir_y <= 16'd0;
             ray_dir_z <= 16'd0;
             ray_valid <= 1'd0;
-        end
-        else begin
-            ray_dir_x <= d_hat_x;
-            ray_dir_y <= d_hat_y;
-            ray_dir_z <= d_hat_z;
-            ray_valid <= r4b_valid;
+        end else begin
+            ray_dir_x <= 16'((32'(x2) * 32'(cos_y) + 32'(z2) * 32'(sin_y)) >>> 8);
+            ray_dir_y <= y2;
+            ray_dir_z <= 16'((32'(-x2) * 32'(sin_y) + 32'(z2) * 32'(cos_y)) >>> 8);
+            ray_valid <= r7_valid;
         end
     end
 

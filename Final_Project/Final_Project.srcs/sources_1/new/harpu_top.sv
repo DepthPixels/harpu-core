@@ -41,17 +41,18 @@ module harpu_top (
     // Video Scanout & Sync Signals
     logic [9:0] drawX, drawY;
     logic hsync, vsync, vde;
-    logic [7:0] red, green, blue;
+    logic [4:0] red, blue;
+    logic [5:0] green;
 
     // Framebuffer Interconnect (Port A: 100MHz Write, Port B: 25MHz Read)
     logic [16:0] fb_addr_a;
-    logic [23:0] fb_din_a;
+    logic [15:0] fb_din_a;
     logic        fb_ena_a;
     logic        fb_wea_a;
 
     logic [16:0] fb_addr_b;
     logic        fb_ena_b;
-    logic [23:0] fb_dout_b;
+    logic [15:0] fb_dout_b;
 
     // Carving Control Signals
     logic        carve_en;
@@ -142,6 +143,8 @@ module harpu_top (
     logic [1:0] surface_mode;
     logic [1:0] tool_shape;
     logic [7:0] anim_phase;
+    logic [7:0] cam_yaw, cam_pitch, cam_roll;
+    logic signed [15:0] origin_x, origin_y, origin_z;
     logic signed [15:0] light_dir_x, light_dir_y, light_dir_z;
     logic signed [15:0] half_x, half_y, half_z;
 
@@ -152,6 +155,12 @@ module harpu_top (
         .carve_x(carve_x),
         .carve_y(carve_y),
         .carve_z(carve_z),
+        .origin_x(origin_x),
+        .origin_y(origin_y),
+        .origin_z(origin_z),
+        .cam_yaw(cam_yaw),
+        .cam_pitch(cam_pitch),
+        .cam_roll(cam_roll),
         .light_dir_x(light_dir_x),
         .light_dir_y(light_dir_y),
         .light_dir_z(light_dir_z),
@@ -177,6 +186,12 @@ module harpu_top (
         .carve_x(carve_x),
         .carve_y(carve_y),
         .carve_z(carve_z),
+        .origin_x(origin_x),
+        .origin_y(origin_y),
+        .origin_z(origin_z),
+        .cam_yaw(cam_yaw),
+        .cam_pitch(cam_pitch),
+        .cam_roll(cam_roll),
         .light_dir_x(light_dir_x),
         .light_dir_y(light_dir_y),
         .light_dir_z(light_dir_z),

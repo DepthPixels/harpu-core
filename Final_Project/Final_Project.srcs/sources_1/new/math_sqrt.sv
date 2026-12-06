@@ -1,5 +1,6 @@
 module fixed_point_sqrt_q8_8 # (
-    parameter int STAGES = 12
+    parameter int STAGES = 12,
+    parameter int FRAC_OUT = 8
 )
 (
     input  logic        clk,
@@ -13,13 +14,15 @@ module fixed_point_sqrt_q8_8 # (
 );
 
     localparam int RAD_W = 2 * STAGES;
+    localparam int EXTRA_FRAC = FRAC_OUT - 8;
+    localparam int USED_BITS = RAD_W - 2 * EXTRA_FRAC;
 
     // Zero-pad clamped radicand to RAD_W bits so sqrt yields STAGES-bit Q(STAGES-8).8 root
     logic [RAD_W-1:0] radicand_ext;
 
     generate
-        if (STAGES < 12) begin : gen_clamp
-            assign radicand_ext = (|radicand[23:RAD_W]) ? {RAD_W{1'b1}} : radicand[RAD_W-1:0];
+        if (USED_BITS < 24) begin : gen_clamp
+            assign radicand_ext = (|radicand[23:USED_BITS]) ? {RAD_W{1'b1}} : (EXTRA_FRAC > 0) ? {radicand[USED_BITS-1:0], {2*EXTRA_FRAC{1'b0}}} : radicand[USED_BITS-1:0];
         end else begin : gen_full
             assign radicand_ext = radicand;
         end

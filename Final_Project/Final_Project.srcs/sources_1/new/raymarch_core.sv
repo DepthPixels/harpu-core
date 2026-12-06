@@ -8,6 +8,12 @@ module raymarch_core (
     input  logic signed [15:0] carve_x,
     input  logic signed [15:0] carve_y,
     input  logic signed [15:0] carve_z,
+    input  logic signed [15:0] origin_x,
+    input  logic signed [15:0] origin_y,
+    input  logic signed [15:0] origin_z,
+    input  logic        [7:0]  cam_yaw,
+    input  logic        [7:0]  cam_pitch,
+    input  logic        [7:0]  cam_roll,
     input  logic signed [15:0] light_dir_x,
     input  logic signed [15:0] light_dir_y,
     input  logic signed [15:0] light_dir_z,
@@ -21,7 +27,7 @@ module raymarch_core (
     input  logic        [7:0]  anim_phase,
     
     output logic [16:0] fb_addr,
-    output logic [23:0] fb_din,
+    output logic [15:0] fb_din,
     output logic        fb_we,
 
     output logic        frame_done
@@ -74,13 +80,13 @@ module raymarch_core (
     logic signed [15:0] ray_dir_z_in;
 
     // Pipeline for Raygen (6-cycle delay)
-    logic [8:0]  ray_x_pipe [0:5];
-    logic [7:0]  ray_y_pipe [0:5];
+    logic [8:0]  ray_x_pipe [0:7];
+    logic [7:0]  ray_y_pipe [0:7];
     logic [8:0]  ray_x_aligned;
     logic [7:0]  ray_y_aligned;
 
-    assign ray_x_aligned = ray_x_pipe[5];
-    assign ray_y_aligned = ray_y_pipe[5];
+    assign ray_x_aligned = ray_x_pipe[7];
+    assign ray_y_aligned = ray_y_pipe[7];
 
     // 16 deep FIFO for Raygen
     logic [8:0]  fifo_x [0:15];
@@ -105,7 +111,7 @@ module raymarch_core (
 
     always_comb begin
         fifo_empty = (fifo_count == 5'd0);
-        can_feed = ((fifo_count <= 5'd6) && (pixels_fed < 17'd76800));
+        can_feed = ((fifo_count <= 5'd5) && (pixels_fed < 17'd76800));
         ray_gen_in_valid = can_feed;
         fifo_wr = ray_valid;
         fifo_rd = ((!slot_active[issue_ptr]) && (!fifo_empty) && (pixels_spawn_count < 17'd76800));
@@ -127,7 +133,7 @@ module raymarch_core (
             fifo_rd_ptr <= 4'd0;
             fifo_count <= 5'd0;
 
-            for (int i = 0; i < 6; i++) begin
+            for (int i = 0; i < 8; i++) begin
                 ray_x_pipe[i] <= 9'd0;
                 ray_y_pipe[i] <= 8'd0;
             end
@@ -139,7 +145,7 @@ module raymarch_core (
             fifo_rd_ptr <= 4'd0;
             fifo_count <= 5'd0;
 
-            for (int i = 0; i < 6; i++) begin
+            for (int i = 0; i < 8; i++) begin
                 ray_x_pipe[i] <= 9'd0;
                 ray_y_pipe[i] <= 8'd0;
             end
@@ -181,7 +187,7 @@ module raymarch_core (
             // Pipeline ray_x and ray_y
             ray_x_pipe[0] <= gen_x;
             ray_y_pipe[0] <= gen_y;
-            for (int i = 0; i < 5; i++) begin
+            for (int i = 0; i < 7; i++) begin
                 ray_x_pipe[i+1] <= ray_x_pipe[i];
                 ray_y_pipe[i+1] <= ray_y_pipe[i];
             end
@@ -198,6 +204,10 @@ module raymarch_core (
         .ray_dir_x(ray_dir_x_in),
         .ray_dir_y(ray_dir_y_in),
         .ray_dir_z(ray_dir_z_in),
+        .cam_yaw(cam_yaw),
+        .cam_pitch(cam_pitch),
+        .cam_roll(cam_roll),
+        .fpv_boost(1'b0),
         .ray_valid(ray_valid)
     );
 
@@ -208,12 +218,9 @@ module raymarch_core (
     //
 
     // Constants
-    localparam logic signed [15:0] origin_x = 16'sh0000;
-    localparam logic signed [15:0] origin_y = 16'sh0000;
-    localparam logic signed [15:0] origin_z = 16'shFD80; // -2.5 in Q8.8
     localparam logic signed [15:0] ray_t_min = 16'sh0100;
     localparam logic signed [15:0] ray_t_max = 16'sh0600;
-    localparam logic signed [15:0] NORM_EPS = 16'sh0008;
+    localparam logic signed [15:0] NORM_EPS = 16'sh0004;
 
     // Marching Slots
     logic [8:0]  slot_render_x [0:15]; // Screen Coords
@@ -376,7 +383,7 @@ module raymarch_core (
             if (sdf_valid) begin
                 case (slot_state[ray_tag_out])
                     S_MARCH: begin
-                        if (sdf_dist < 16'sh0002) begin // Hit
+                        if (sdf_dist < 16'sh0008) begin // Hit
                             slot_hit_x[ray_tag_out] <= sdf_pos_x_out;
                             slot_hit_y[ray_tag_out] <= sdf_pos_y_out;
                             slot_hit_z[ray_tag_out] <= sdf_pos_z_out;
@@ -399,7 +406,7 @@ module raymarch_core (
 
                             slot_active[ray_tag_out] <= 1'b0;
                         end else begin // Continue Marching
-                            slot_ray_t[ray_tag_out] <= slot_ray_t[ray_tag_out] + sdf_dist;
+                            slot_ray_t[ray_tag_out] <= slot_ray_t[ray_tag_out] + (sdf_dist >>> 2); // Q 6.10 to Q8.8
                             slot_step_cnt[ray_tag_out] <= slot_step_cnt[ray_tag_out] + 16'd1;
                         end
                     end
@@ -443,7 +450,7 @@ module raymarch_core (
                         pipe_we <= 1'b1;
                         pipe_hit <= 1'b1;
                         pipe_addr <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
-                        pipe_ao <= (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0020) ? 9'd256 : (9'd128 + {1'b0, sdf_dist[5:0], 2'b00});
+                        pipe_ao <= (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0080) ? 9'd256 : (9'd128 + {2'b0, sdf_dist[6:0]});
 
                         slot_active[ray_tag_out] <= 1'b0;
                     end
@@ -519,7 +526,7 @@ module raymarch_core (
     logic pipe_we_r [1:6];
     logic pipe_hit_r [1:6];
     logic [16:0] pipe_addr_r [1:6];
-    logic [23:0] shaded_output;
+    logic [15:0] shaded_output;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -530,7 +537,7 @@ module raymarch_core (
             end
             fb_we   <= 1'b0;
             fb_addr <= 17'd0;
-            fb_din  <= 24'd0;
+            fb_din  <= 16'd0;
         end else begin
             pipe_we_r[1]   <= pipe_we;
             pipe_hit_r[1]  <= pipe_hit;
@@ -544,7 +551,7 @@ module raymarch_core (
 
             fb_we   <= pipe_we_r[6];
             fb_addr <= pipe_addr_r[6];
-            fb_din  <= (pipe_hit_r[6]) ? shaded_output : 24'h87CEEB; // Sky Blue for Misses
+            fb_din  <= (pipe_hit_r[6]) ? shaded_output : 16'h34D8; // Sky Blue for Misses
         end
     end
 

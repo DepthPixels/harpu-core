@@ -359,14 +359,14 @@ module sdf_scene(
             g_pz2 <= 16'sh0000;
             r_sin_x_d1 <= 16'sh0000;
         end else begin
-            g_px <= 16'((32'(r_sin_x) * 32'(r_cos_y)) >>> 8);
-            g_py <= 16'((32'(r_sin_y) * 32'(r_cos_z)) >>> 8);
-            g_pz <= 16'((32'(r_sin_z) * 32'(r_cos_x)) >>> 8);
-            g_px2 <= 16'((32'(r_sin_x2) * 32'(r_cos_y2)) >>> 8);
-            g_py2 <= 16'((32'(r_sin_y2) * 32'(r_cos_z2)) >>> 8);
-            g_pz2 <= 16'((32'(r_sin_z2) * 32'(r_cos_x2)) >>> 8);
+            g_px <= 16'((32'(r_sin_x) * 32'(r_cos_y)) >>> 6);
+            g_py <= 16'((32'(r_sin_y) * 32'(r_cos_z)) >>> 6);
+            g_pz <= 16'((32'(r_sin_z) * 32'(r_cos_x)) >>> 6);
+            g_px2 <= 16'((32'(r_sin_x2) * 32'(r_cos_y2)) >>> 6);
+            g_py2 <= 16'((32'(r_sin_y2) * 32'(r_cos_z2)) >>> 6);
+            g_pz2 <= 16'((32'(r_sin_z2) * 32'(r_cos_x2)) >>> 6);
 
-            r_sin_x_d1 <= r_sin_x;
+            r_sin_x_d1 <= (r_sin_x <<< 2);
         end
     end
 
@@ -377,7 +377,7 @@ module sdf_scene(
     logic signed [15:0] g_sum_pipe [0:9]; // 10 cycle delay to match sqrt_sq_D
 
     logic signed [15:0] g_bias_c3;
-    assign g_bias_c3 = oct1 + 16'sh0030; // +ve = More open, -ve = Thicker
+    assign g_bias_c3 = oct1 + 16'sh00C0; // +ve = More open, -ve = Thicker
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -388,9 +388,9 @@ module sdf_scene(
             end
         end else begin
             case (surface_mode)
-                2'd1:    g_sum <= (g_bias_c3 >>> 4) + (g_bias_c3 >>> 5); // Pre-scaled Gyroid
-                2'd2:    g_sum <= (oct1 >>> 4) + (oct2 >>> 6) - radius;  // Pre-scaled Rocky FBM with -radius folded
-                2'd3:    g_sum <= (r_sin_x_d1 >>> 6) + 16'sh0008;        // Pre-scaled Ribbing with bevel +8 folded
+                2'd1:    g_sum <= (g_bias_c3 >>> 4) + (g_bias_c3 >>> 5);         // Pre-scaled Gyroid
+                2'd2:    g_sum <= (oct1 >>> 4) + (oct2 >>> 6) - (radius <<< 2);  // Pre-scaled Rocky FBM with -radius folded
+                2'd3:    g_sum <= (r_sin_x_d1 >>> 6) + 16'sh0020;                // Pre-scaled Ribbing with bevel +8 folded
                 default: g_sum <= 16'sh0000;
             endcase
 
@@ -420,7 +420,7 @@ module sdf_scene(
     logic               out_valid_sphere;
     logic [3:0]         sqrt_tag_out;
 
-    fixed_point_sqrt_q8_8 sqrt_inst (
+    fixed_point_sqrt_q8_8 #(.STAGES(12), .FRAC_OUT(10)) sqrt_inst (
         .clk(clk),
         .rst_n(!reset),
         .in_valid(r_in_valid),
@@ -431,7 +431,7 @@ module sdf_scene(
         .tag_out(sqrt_tag_out)
     );
 
-    fixed_point_sqrt_q8_8 #(.STAGES(10)) carve_sqrt_inst (
+    fixed_point_sqrt_q8_8 #(.STAGES(10), .FRAC_OUT(9)) carve_sqrt_inst (
         .clk(clk),
         .rst_n(!reset),
         .in_valid(r_in_valid && carve_en_pipe[0]),
@@ -456,8 +456,8 @@ module sdf_scene(
     logic signed [15:0] g_val;
 
     always_comb begin: SDF_OUTPUT_EVAL
-        dist_sphere = sqrt_sq_D - ((surface_mode == 2'b11) ? (radius + 16'sh0008) : radius);
-        dist_carve  = carve_sqrt_sq_D + carve_off_pipe[11];
+        dist_sphere = sqrt_sq_D - ((surface_mode == 2'b11) ? ((radius + 16'sh0008) <<< 2) : (radius <<< 2));
+        dist_carve  = (carve_sqrt_sq_D <<< 1) + (carve_off_pipe[11] <<< 2);
         g_val       = g_sum_pipe[9];
 
         dist_gyroid = g_val;

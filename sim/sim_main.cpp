@@ -144,21 +144,92 @@ static uint64_t pack_gamepad_raw(
     return ((uint64_t)btn_word << 32) | (uint64_t)stick_word;
 }
 
-// Run color_mapper combinational scanout over 640x480 (framebuffer + crosshair + HUD)
-static void render_color_mapper_640x480(Vsim_top* top, const uint32_t* fb_pixels, uint32_t* out_640x480) {
+// Fast C++ bit-exact RGB565 2D bilinear upscaler for interactive SDL mode (<0.5 ms/frame)
+static void render_fast_bilinear_640x480(const uint32_t* fb_pixels, uint32_t* out_640x480) {
     for (int y = 0; y < WIN_HEIGHT; ++y) {
-        int fb_row = (y >> 1) * FB_WIDTH;
+        int ty0 = y >> 1;
+        int ty1 = (ty0 + 1 < FB_HEIGHT) ? (ty0 + 1) : (FB_HEIGHT - 1);
+        int odd_y = y & 1;
+        const uint32_t* row0 = fb_pixels + ty0 * FB_WIDTH;
+        const uint32_t* row1 = fb_pixels + ty1 * FB_WIDTH;
+        uint32_t* dst = out_640x480 + y * WIN_WIDTH;
+
+        for (int tx = 0; tx < FB_WIDTH; ++tx) {
+            int tx1 = (tx + 1 < FB_WIDTH) ? (tx + 1) : (FB_WIDTH - 1);
+            uint16_t p00 = (uint16_t)(row0[tx]  & 0xFFFFu);
+            uint16_t p01 = (uint16_t)(row0[tx1] & 0xFFFFu);
+            uint16_t p10 = (uint16_t)(row1[tx]  & 0xFFFFu);
+            uint16_t p11 = (uint16_t)(row1[tx1] & 0xFFFFu);
+
+            uint32_t r00 = (p00 >> 11) & 0x1Fu, g00 = (p00 >> 5) & 0x3Fu, b00 = p00 & 0x1Fu;
+            uint32_t r01 = (p01 >> 11) & 0x1Fu, g01 = (p01 >> 5) & 0x3Fu, b01 = p01 & 0x1Fu;
+            uint32_t r10 = (p10 >> 11) & 0x1Fu, g10 = (p10 >> 5) & 0x3Fu, b10 = p10 & 0x1Fu;
+            uint32_t r11 = (p11 >> 11) & 0x1Fu, g11 = (p11 >> 5) & 0x3Fu, b11 = p11 & 0x1Fu;
+
+            uint32_t re, ge, be, ro, go, bo;
+            if (!odd_y) {
+                re = r00; ge = g00; be = b00;
+                ro = (r00 + r01) >> 1;
+                go = (g00 + g01) >> 1;
+                bo = (b00 + b01) >> 1;
+            } else {
+                re = (r00 + r10) >> 1;
+                ge = (g00 + g10) >> 1;
+                be = (b00 + b10) >> 1;
+                ro = (r00 + r01 + r10 + r11 + 2) >> 2;
+                go = (g00 + g01 + g10 + g11 + 2) >> 2;
+                bo = (b00 + b01 + b10 + b11 + 2) >> 2;
+            }
+
+            dst[tx * 2]     = 0xFF000000u | (((re << 3) | (re >> 2)) << 16) | (((ge << 2) | (ge >> 4)) << 8) | ((be << 3) | (be >> 2));
+            dst[tx * 2 + 1] = 0xFF000000u | (((ro << 3) | (ro >> 2)) << 16) | (((go << 2) | (go >> 4)) << 8) | ((bo << 3) | (bo >> 2));
+        }
+    }
+}
+
+// Run color_mapper clocked scanout over 640x480 (1-cycle BRAM read + 2D bilinear + RGB565->RGB888)
+static void render_color_mapper_640x480(Vsim_top* top, const uint32_t* fb_pixels, uint32_t* out_640x480) {
+    auto tick_pixel = [&](uint16_t next_dout) {
+        top->pixel_clk = 1;
+        top->eval();
+        top->pixel_clk = 0;
+        top->fb_dout_b = next_dout;
+        top->eval();
+    };
+
+    // Pre-fetch pixel (0, 0) on end of V-blank / H-blank (drawY=524, drawX=799)
+    top->drawY = 524;
+    top->drawX = 799;
+    top->eval();
+    uint32_t addr = top->cm_addr_b;
+    uint16_t next_dout = (addr < (uint32_t)(FB_WIDTH * FB_HEIGHT)) ? (uint16_t)(fb_pixels[addr] & 0xFFFFu) : 0;
+    tick_pixel(next_dout);
+
+    for (int y = 0; y < WIN_HEIGHT; ++y) {
         top->drawY = (uint16_t)y;
         for (int x = 0; x < WIN_WIDTH; ++x) {
             top->drawX = (uint16_t)x;
-            top->fb_dout_b = fb_pixels[fb_row + (x >> 1)] & 0x00FFFFFFu;
             top->eval();
-            out_640x480[y * WIN_WIDTH + x] =
-                0xFF000000u |
-                ((uint32_t)(top->cm_red   & 0xFF) << 16) |
-                ((uint32_t)(top->cm_green & 0xFF) << 8)  |
-                ((uint32_t)(top->cm_blue  & 0xFF));
+
+            uint32_t r5 = top->cm_red   & 0x1Fu;
+            uint32_t g6 = top->cm_green & 0x3Fu;
+            uint32_t b5 = top->cm_blue  & 0x1Fu;
+            uint32_t r8 = (r5 << 3) | (r5 >> 2);
+            uint32_t g8 = (g6 << 2) | (g6 >> 4);
+            uint32_t b8 = (b5 << 3) | (b5 >> 2);
+            out_640x480[y * WIN_WIDTH + x] = 0xFF000000u | (r8 << 16) | (g8 << 8) | b8;
+
+            addr = top->cm_addr_b;
+            next_dout = (addr < (uint32_t)(FB_WIDTH * FB_HEIGHT)) ? (uint16_t)(fb_pixels[addr] & 0xFFFFu) : 0;
+            tick_pixel(next_dout);
         }
+
+        // H-blank end prefetch (drawX=799) for next scanline y+1
+        top->drawX = 799;
+        top->eval();
+        addr = top->cm_addr_b;
+        next_dout = (addr < (uint32_t)(FB_WIDTH * FB_HEIGHT)) ? (uint16_t)(fb_pixels[addr] & 0xFFFFu) : 0;
+        tick_pixel(next_dout);
     }
 }
 
@@ -194,6 +265,7 @@ static uint64_t step_one_frame(Vsim_top* top, uint32_t* fb_pixels, uint64_t usb_
         }
         bool done = top->frame_done;
         top->clk = 0;
+    top->pixel_clk = 0;
         top->eval();
         cycles++;
         main_time += 2;
@@ -209,6 +281,7 @@ static int run_headless_suite(const std::string& out_dir) {
     std::vector<uint32_t> out_pixels(WIN_WIDTH * WIN_HEIGHT, 0xFF000000u);
 
     top->clk = 0;
+    top->pixel_clk = 0;
     top->reset = 1;
     top->usb_data = 0;
     top->drawX = 0;
@@ -218,6 +291,7 @@ static int run_headless_suite(const std::string& out_dir) {
     top->fb_dout_b = 0;
     for (int i = 0; i < 10; ++i) {
         top->clk = !top->clk;
+        top->pixel_clk = top->clk;
         top->eval();
     }
     top->reset = 0;
@@ -238,7 +312,8 @@ static int run_headless_suite(const std::string& out_dir) {
         top->hud_en = 1;
         for (int i = 0; i < 6; ++i) {
             top->clk = 1; top->eval();
-            top->clk = 0; top->eval();
+            top->clk = 0;
+    top->pixel_clk = 0; top->eval();
         }
         render_color_mapper_640x480(top, fb_pixels.data(), out_pixels.data());
         std::string full_path = out_dir + "/" + name + ".ppm";
@@ -305,6 +380,7 @@ static int run_rings_sweep(const std::string& out_dir) {
     std::vector<uint32_t> out_pixels(WIN_WIDTH * WIN_HEIGHT, 0xFF000000u);
 
     top->clk = 0;
+    top->pixel_clk = 0;
     top->reset = 1;
     top->usb_data = 0;
     top->drawX = 0;
@@ -314,6 +390,7 @@ static int run_rings_sweep(const std::string& out_dir) {
     top->fb_dout_b = 0;
     for (int i = 0; i < 10; ++i) {
         top->clk = !top->clk;
+        top->pixel_clk = top->clk;
         top->eval();
     }
     top->reset = 0;
@@ -324,7 +401,8 @@ static int run_rings_sweep(const std::string& out_dir) {
     auto clock_n = [&](int n) {
         for (int i = 0; i < n; ++i) {
             top->clk = 1; top->eval();
-            top->clk = 0; top->eval();
+            top->clk = 0;
+    top->pixel_clk = 0; top->eval();
         }
     };
     auto send_mouse = [&](int8_t dx, int8_t dy, uint8_t btns) {
@@ -500,6 +578,7 @@ int main(int argc, char** argv) {
 
     // Power-on Reset Sequence
     top->clk = 0;
+    top->pixel_clk = 0;
     top->reset = 1;
     top->usb_data = 0;
     top->drawX = 0;
@@ -509,6 +588,7 @@ int main(int argc, char** argv) {
     top->fb_dout_b = 0;
     for (int i = 0; i < 10; i++) {
         top->clk = !top->clk;
+        top->pixel_clk = top->clk;
         top->eval();
     }
     top->reset = 0;
@@ -624,6 +704,7 @@ int main(int argc, char** argv) {
             }
 
             top->clk = 0;
+    top->pixel_clk = 0;
             top->eval();
         }
         main_time += (BATCH_SIZE * 2);
@@ -632,7 +713,8 @@ int main(int argc, char** argv) {
 
         if (frame_done_flag || (now - last_render_time) >= std::chrono::milliseconds(33)) {
             last_render_time = now;
-            render_color_mapper_640x480(top, fb_pixels.data(), out_pixels.data());
+            // Fast C++ RGB565 2D bilinear blit in interactive mode (full RTL color_mapper runs in --headless)
+            render_fast_bilinear_640x480(fb_pixels.data(), out_pixels.data());
             SDL_UpdateTexture(texture, NULL, out_pixels.data(), WIN_WIDTH * sizeof(uint32_t));
             SDL_RenderClear(renderer);
             SDL_RenderCopy(renderer, texture, NULL, NULL);

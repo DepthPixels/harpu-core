@@ -49,6 +49,12 @@ module carve_controller(
     output logic signed [15:0] carve_x,
     output logic signed [15:0] carve_y,
     output logic signed [15:0] carve_z,
+    output logic signed [15:0] origin_x,
+    output logic signed [15:0] origin_y,
+    output logic signed [15:0] origin_z,
+    output logic        [7:0] cam_yaw,
+    output logic        [7:0] cam_pitch,
+    output logic        [7:0] cam_roll,
     output logic signed [15:0] light_dir_x,
     output logic signed [15:0] light_dir_y,
     output logic signed [15:0] light_dir_z,
@@ -230,6 +236,12 @@ module carve_controller(
             carve_y <= 16'sh005A;
             carve_z <= 16'shFF26;
             carve_radius <= 16'sh005A;
+            origin_x             <= 16'sh0000;
+            origin_y             <= 16'sh0000;
+            origin_z             <= 16'shFD80;
+            cam_yaw              <= 8'h00;
+            cam_pitch            <= 8'h00;
+            cam_roll             <= 8'h00;
             sphere_material <= 2'b00;
             control_mode <= 2'b00;
             carve_en <= 1'b1;
@@ -269,6 +281,12 @@ module carve_controller(
                     carve_y <= 16'sh005A;
                     carve_z <= 16'shFF26;
                     carve_radius <= 16'sh005A;
+                    origin_x <= 16'sh0000;
+                    origin_y <= 16'sh0000;
+                    origin_z <= 16'shFD80;
+                    cam_yaw <= 8'h00;
+                    cam_pitch <= 8'h00;
+                    cam_roll <= 8'h00;
                     carve_en <= 1'b1;
                     sphere_material <= 2'b00;
                     control_mode <= 2'b00;
@@ -310,13 +328,19 @@ module carve_controller(
                             carve_z <= carve_z - r_delta2_y;
                     end else if (control_mode == 2'b01) begin
                         theta_light <= theta_light + $unsigned(r_delta_x[7:0]);
-                        phi_light <= phi_light + $signed(r_delta_y[7:0]);
+                        phi_light <= phi_light - $signed(r_delta_y[7:0]);
+                    end else if (control_mode == 2'b10) begin
+                        origin_x <= origin_x + r_delta_x;
+                        origin_z <= origin_z - r_delta_y;
+                        cam_yaw <= cam_yaw + $unsigned(r_delta2_x[7:0] >> 2);
+                        cam_pitch <= cam_pitch - $unsigned(r_delta2_y[7:0] >> 2);
                     end
-                        // Change Sphere Material
-                        if (l_shoulder_button && !prev_l_shoulder_button) // Rising Edge
-                            sphere_material <= sphere_material - 2'b01;
-                        else if (r_shoulder_button && !prev_r_shoulder_button) // Rising Edge
-                            sphere_material <= sphere_material + 2'b01;
+
+                    // Change Sphere Material
+                    if (l_shoulder_button && !prev_l_shoulder_button) // Rising Edge
+                        sphere_material <= sphere_material - 2'b01;
+                    else if (r_shoulder_button && !prev_r_shoulder_button) // Rising Edge
+                        sphere_material <= sphere_material + 2'b01;
 
                 end
             end

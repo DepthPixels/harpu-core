@@ -160,3 +160,16 @@ As of the Nov 20 Midpoint Checkpoint, HARPU is fully operational on physical AMD
 - **[AGENT]** Updated `Documentation/master_continue_prompt.md` for final sprint thread handoffs referencing `agent_rules.md`, `harpu_final_tech_spec.md`, and `session_log_post_checkpoint.md`.
 - **[USER]** Evaluated raw `640×480` feasibility and added 2D Bilinear Scanout Upscaling (`320×240 → 640×480`, 1 BRAM line buffer in `color_mapper.sv`) to Day 1 of the spec.
 - **[AGENT]** Updated `Documentation/harpu_final_tech_spec.md` and `Documentation/master_continue_prompt.md` to include the 2D Bilinear Scanout Upscaler in Day 1.
+
+---
+### 2026-12-05 (22:06) — Priority #1 Lighting Smoothness Root-Cause Diagnosis & Spec Update
+- **[USER]** Uploaded live hardware monitor photo (`FPS 129`, 24-bit color) showing blotchy/patchy specular highlights and harsh dark-side rolloff on the sphere; designated fixing lighting smoothness as the **immediate Priority #1 goal** before expanding to the *Sword of the Sea* world.
+- **[AGENT]** Audited `sphere_shader.sv`, `vec3_normalize.sv`, and `raymarch_core.sv` and diagnosed **3 exact fixed-point / shader root causes** (confirming this is NOT a 24-bit/RGB565 color depth limitation):
+  1. **5-Bit Tetrahedral Normal Quantization (`raymarch_core.sv` + `sdf_scene.sv` + `math_sqrt.sv`):** `sdf_dist` is truncated to `Q8.8` (1 LSB = 1/256) and `NORM_EPS = 16'sh0008` (8 LSBs), leaving only ~32 integer counts (~5 bits/axis) in `(nx_in, ny_in, nz_in)`. Feeding a 5-bit gradient into `(N·H)^8` magnifies 1-LSB normal steps by 8× into visible specular blotches.
+  2. **Coarse 64-Entry `inv_sqrt_rom` (`vec3_normalize.sv` L81):** Only 48 active entries (`[16..63]`) introduce ~1.5% step error in unit normal magnitude, further amplified by `(N·H)^8`.
+  3. **Hard Channel Clipping & Dead-Black Ambient (`sphere_shader.sv` L219–220, L287–290):** `r_add = 48 + diffuse` saturates `R` at 255 for `diffuse >= 207` (flattening the sunlit face into a clipped plateau), while `ao_in` scales toward dead black instead of a cool sky/hemisphere shadow tint.
+- **[AGENT]** Logged Priority #1 remediation plan for the next engineering thread (zero extra BRAM):
+  1. **Upgrade `sdf_dist` fractional precision from `Q8.8` → `Q6.10` or `Q5.11`** (retaining 2–3 extra fractional bits already computed from the 24-bit `Q8.16` radicand in `math_sqrt.sv`) to raise tetrahedral gradient resolution from ~5 bits to 7–8 bits/axis and allow tighter `NORM_EPS` (`16'sh0003`–`16'sh0004`).
+  2. **Expand `inv_sqrt_rom` in `vec3_normalize.sv` from 64 → 256 entries** (indexed by `m[7:0]`, 0 BRAM) to cut normalization quantization error by 4× (~0.3%).
+  3. **Upgrade `sphere_shader.sv` to Stylized Hemisphere Lighting:** Eliminate hard `AMBIENT + diffuse` clipping (`ambient + (diffuse * (255 - ambient) >> 8)`) and interpolate smoothly between a cool sky-shadow tint and warm sunlit albedo (plus analytical normals `[-cos(x), 1, sin(z)]` for rolling dunes/waves once the *Sword of the Sea* terrain is added).
+- **[AGENT]** Synced Priority #1 lighting fixes into `Documentation/harpu_final_tech_spec.md` and `Documentation/master_continue_prompt.md`.

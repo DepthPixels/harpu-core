@@ -2,6 +2,7 @@
 
 module sim_top (
     input  logic        clk,
+    input  logic        pixel_clk,
     input  logic        reset,
     input  logic [63:0] usb_data,
 
@@ -10,17 +11,17 @@ module sim_top (
     input  logic [9:0]  drawY,
     input  logic [7:0]  fps_in,
     input  logic        hud_en,
-    input  logic [23:0] fb_dout_b,
+    input  logic [15:0] fb_dout_b,
 
     output logic [16:0] fb_addr,
-    output logic [23:0] fb_din,
+    output logic [15:0] fb_din,
     output logic        fb_we,
     output logic        frame_done,
 
     output logic [16:0] cm_addr_b,
-    output logic [7:0]  cm_red,
-    output logic [7:0]  cm_green,
-    output logic [7:0]  cm_blue,
+    output logic [4:0]  cm_red,
+    output logic [5:0]  cm_green,
+    output logic [4:0]  cm_blue,
 
     output logic signed [15:0] carve_x,
     output logic signed [15:0] carve_y,
@@ -33,6 +34,8 @@ module sim_top (
     output logic        [1:0]  tool_shape
 );
 
+    logic signed [15:0] origin_x, origin_y, origin_z;
+    logic        [7:0]  cam_yaw, cam_pitch, cam_roll;
     logic signed [15:0] light_dir_x, light_dir_y, light_dir_z;
     logic signed [15:0] half_x, half_y, half_z;
     logic signed [15:0] inv_carve_radius;
@@ -46,6 +49,12 @@ module sim_top (
         .carve_x(carve_x),
         .carve_y(carve_y),
         .carve_z(carve_z),
+        .origin_x(origin_x),
+        .origin_y(origin_y),
+        .origin_z(origin_z),
+        .cam_yaw(cam_yaw),
+        .cam_pitch(cam_pitch),
+        .cam_roll(cam_roll),
         .light_dir_x(light_dir_x),
         .light_dir_y(light_dir_y),
         .light_dir_z(light_dir_z),
@@ -69,6 +78,12 @@ module sim_top (
         .carve_x(carve_x),
         .carve_y(carve_y),
         .carve_z(carve_z),
+        .origin_x(origin_x),
+        .origin_y(origin_y),
+        .origin_z(origin_z),
+        .cam_yaw(cam_yaw),
+        .cam_pitch(cam_pitch),
+        .cam_roll(cam_roll),
         .light_dir_x(light_dir_x),
         .light_dir_y(light_dir_y),
         .light_dir_z(light_dir_z),
@@ -88,7 +103,7 @@ module sim_top (
 
     logic cm_ena_b;
     color_mapper color_mapper_inst (
-        .pixel_clk(clk),
+        .pixel_clk(pixel_clk),
         .reset(reset),
         .drawX(drawX),
         .drawY(drawY),
