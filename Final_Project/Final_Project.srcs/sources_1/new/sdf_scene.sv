@@ -407,6 +407,13 @@ module sdf_scene(
     logic signed [15:0] d_coral_pipe [0:7];
     logic signed [15:0] d_coral_c12;
 
+    // Leaping Golden Fish SDF Pipeline (0 DSPs, Cycles 1–13)
+    logic fish_valid_c1, fish_valid_c2;
+    logic signed [15:0] fx_wig_c1, fy_c1, fz_c1;
+    logic signed [15:0] fish_max_c2, fish_mid_c2, fish_min_c2;
+    logic signed [15:0] d_fish_pipe [0:7];
+    logic signed [15:0] d_fish_c12;
+
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
             r_d_gm         <= 16'sh7FFF;
@@ -429,11 +436,29 @@ module sdf_scene(
             for (int i = 0; i < 8; i++) begin
                 d_coral_pipe[i] <= 16'sh7FFF;
             end
+            
+            // Fish pipeline reset
+            fish_valid_c1 <= 1'b0;
+            fish_valid_c2 <= 1'b0;
+            fx_wig_c1 <= 16'sh7FFF;
+            fy_c1 <= 16'sh7FFF;
+            fz_c1 <= 16'sh7FFF;
+            fish_max_c2 <= 16'sh7FFF;
+            fish_mid_c2 <= 16'sh7FFF;
+            fish_min_c2 <= 16'sh7FFF;
+            d_fish_c12 <= 16'sh7FFF;
+            for (int i = 0; i < 8; i++) begin
+                d_fish_pipe[i] <= 16'sh7FFF;
+            end
         end else begin
             logic signed [15:0] diff_gm, h_gm, d_all_c;
             logic signed [15:0] flood_margin_clamped;
             logic signed [15:0] cx_abs, cy_abs, cz_abs;
             logic signed [15:0] r_coral, d_mound, d_mound_sat, d_mound_q6_10, d_cg;
+            logic signed [15:0] z_swim, fx, fz, y_arc, wiggle_x;
+            logic [7:0]         fish_hash, arc_phase, arc_tri, wig_phase, wig_tri;
+            logic signed [15:0] abs_fx, abs_fy, abs_fz, L, az;
+            logic signed [15:0] d_fish_raw, d_fish_q6_10;
 
             diff_gm = abs(d_ground_pipe[8] - d_mon_pipe[9]);
             h_gm    = (diff_gm < 16'sh0100) ? (16'sh0100 - diff_gm) : 16'sh0000;
@@ -531,6 +556,91 @@ module sdf_scene(
                 d_coral_c12 <= d_cg - (d_cg >>> 2);
             end else begin
                 d_coral_c12 <= 16'sh7FFF;
+            end
+
+            // Fish pipeline
+            fish_valid_c1 <= (water_radius > r_world_radius) && ((water_radius - r_world_radius) > 16'sh0060) && (r_world_radius > 16'sh0100) && (pos_y[0] > 16'sh0066) && (pos_y[0] < 16'sh0233);
+
+            z_swim = pos_z[0] - $signed({6'd0, anim_phase, 2'd0});
+            fx = {{7{pos_x[0][8]}}, pos_x[0][8:0]};
+            fz = {{7{z_swim[8]}}, z_swim[8:0]};
+            fish_hash = {6'd0, pos_x[0][10:9] ^ pos_z[0][10:9]};
+            arc_phase = anim_phase + {fish_hash[1:0], 6'd0};
+
+            arc_tri = {1'b0, (arc_phase[7] ? ~arc_phase[6:0] : arc_phase[6:0])};
+            y_arc = {10'd0, arc_tri[6:1]};
+
+            fy_c1 <= pos_y[0] - (16'sh0100 + $signed(y_arc));
+
+            wig_phase = fz[7:0] + {anim_phase[5:0], 2'd0};
+            wig_tri = {1'b0, (wig_phase[7] ? ~wig_phase[6:0] : wig_phase[6:0])};
+            wiggle_x = $signed({9'd0, wig_tri}) - 16'sd64;
+            fx_wig_c1 <= fx + (wiggle_x >>> 4);
+
+            fz_c1 <= fz;
+
+            // Cycle 2:
+            fish_valid_c2 <= fish_valid_c1;
+
+            L = 16'sh0028;
+            abs_fx = abs(fx_wig_c1);
+            abs_fy = abs(fy_c1);
+            abs_fz = abs(fz_c1);
+
+            az = (abs_fz > L) ? (abs_fz - L) : 16'sh0000;
+
+            if (abs_fx >= abs_fy && abs_fx >= az) begin
+                fish_max_c2 <= abs_fx;
+                if (abs_fy >= az) begin
+                    fish_mid_c2 <= abs_fy;
+                    fish_min_c2 <= az;
+                end else begin
+                    fish_mid_c2 <= az;
+                    fish_min_c2 <= abs_fy;
+                end
+            end else if (abs_fy >= abs_fx && abs_fy >= az) begin
+                fish_max_c2 <= abs_fy;
+                if (abs_fx >= az) begin
+                    fish_mid_c2 <= abs_fx;
+                    fish_min_c2 <= az;
+                end else begin
+                    fish_mid_c2 <= az;
+                    fish_min_c2 <= abs_fx;
+                end
+            end else begin
+                fish_max_c2 <= az;
+                if (abs_fx >= abs_fy) begin
+                    fish_mid_c2 <= abs_fx;
+                    fish_min_c2 <= abs_fy;
+                end else begin
+                    fish_mid_c2 <= abs_fy;
+                    fish_min_c2 <= abs_fx;
+                end
+            end
+
+            // Cycle 3:
+            d_fish_raw = (fish_max_c2 + (fish_mid_c2 >>> 1) + (fish_min_c2 >>> 2)) - 16'sh000C;
+
+            if (d_fish_raw > 16'sh1FFF) begin
+                d_fish_q6_10 = 16'sh1FFF;
+            end else if (d_fish_raw < -16'sh2000) begin
+                d_fish_q6_10 = -16'sh2000;
+            end else begin
+                d_fish_q6_10 = d_fish_raw;
+            end
+
+            d_fish_pipe[0] <= fish_valid_c2 ? (d_fish_q6_10 <<< 2) : 16'sh7FFF;
+
+            // Cycles 4–11:
+            for (int i = 1; i < 8; i++) begin
+                d_fish_pipe[i] <= d_fish_pipe[i-1];
+            end
+
+            // Cycle 12:
+            if (d_fish_pipe[7] < 16'sh7FFF) begin
+                d_fish_c12 <= d_fish_pipe[7] - (d_fish_pipe[7] >>> 2);
+            end else begin
+                d_fish_c12 <= 16'sh7FFF;
             end
         end
     end
@@ -1118,6 +1228,12 @@ module sdf_scene(
         if (d_coral_c12 < final_dist_out) begin
             final_dist_out  = d_coral_c12;
             final_mat_id    = 4'd7;
+            final_is_ground = 1'b0;
+        end
+
+        if (d_fish_c12 < final_dist_out) begin
+            final_dist_out  = d_fish_c12;
+            final_mat_id    = 4'd8;
             final_is_ground = 1'b0;
         end
     end

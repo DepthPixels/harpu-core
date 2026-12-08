@@ -694,6 +694,11 @@ module sphere_shader (
                         b_base = lerp8(b_base, 8'd138, st5a_t_wave);
                     end
                 end
+                4'd8: begin
+                    r_base = lerp8(8'd185, 8'd255, st5a_t_wave);
+                    g_base = lerp8(8'd85,  8'd215, st5a_t_wave);
+                    b_base = lerp8(8'd22,  8'd65,  st5a_t_wave);
+                end
                 default: begin
                     r_base = 8'd0;
                     g_base = 8'd0;
