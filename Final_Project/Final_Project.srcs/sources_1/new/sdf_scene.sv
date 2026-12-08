@@ -43,7 +43,7 @@ module sdf_scene(
     output logic signed [15:0] grad_x_out,
     output logic signed [15:0] grad_y_out,
     output logic signed [15:0] grad_z_out,
-    output logic        [2:0]  mat_id_out,
+    output logic        [3:0]  mat_id_out,
     output logic        [7:0]  wave_blend_out,
     output logic               out_valid
 );
@@ -113,7 +113,7 @@ module sdf_scene(
     logic signed [15:0] r_d_sword, r_rho_xz, r_dy_c;
     logic signed [15:0] d_char_c3;
     logic signed [15:0] d_char_pipe [0:9];
-    logic        [2:0]  char_mat_pipe [0:9];
+    logic        [3:0]  char_mat_pipe [0:9];
 
     lut_sincos char_sincos_inst (
         .theta  (char_yaw),
@@ -393,28 +393,56 @@ module sdf_scene(
     end
 
     logic signed [15:0] r_d_gm, r_d_pil_carved;
-    logic        [2:0]  r_mat_gm, r_pil_mat_id;
+    logic        [3:0]  r_mat_gm, r_pil_mat_id;
     logic               r_is_g_gm;
     logic signed [15:0] d_ground_pipe [0:9];
-    logic [2:0] mat_id_out_pipe [0:11];
+    logic [3:0] mat_id_out_pipe [0:11];
+    
+    // Coral Pipeline Declarations (0 DSPs, Cycles 1–12)
+    logic signed [15:0] flood_margin_c1, cx_c1, cz_c1, cy_c1;
+    logic [7:0] cell_hash_c1;
+    logic        coral_valid_c1;
+    logic signed [15:0] bloom_r_c2, coral_max_c2, coral_mid_c2, coral_min_c2;
+    logic        coral_valid_c2;
+    logic signed [15:0] d_coral_pipe [0:7];
+    logic signed [15:0] d_coral_c12;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
             r_d_gm         <= 16'sh7FFF;
-            r_mat_gm       <= 3'd3;
+            r_mat_gm       <= 4'd3;
             r_is_g_gm      <= 1'b1;
             r_d_pil_carved <= 16'sh7FFF;
-            r_pil_mat_id   <= 3'd5;
+            r_pil_mat_id   <= 4'd5;
+            flood_margin_c1 <= 16'sh0000;
+            cx_c1 <= 16'sh0000;
+            cz_c1 <= 16'sh0000;
+            cy_c1 <= 16'sh0000;
+            cell_hash_c1 <= 8'd0;
+            coral_valid_c1 <= 1'b0;
+            bloom_r_c2 <= 16'sh0000;
+            coral_max_c2 <= 16'sh0000;
+            coral_mid_c2 <= 16'sh0000;
+            coral_min_c2 <= 16'sh0000;
+            coral_valid_c2 <= 1'b0;
+            d_coral_c12 <= 16'sh7FFF;
+            for (int i = 0; i < 8; i++) begin
+                d_coral_pipe[i] <= 16'sh7FFF;
+            end
         end else begin
             logic signed [15:0] diff_gm, h_gm, d_all_c;
+            logic signed [15:0] flood_margin_clamped;
+            logic signed [15:0] cx_abs, cy_abs, cz_abs;
+            logic signed [15:0] r_coral, d_mound, d_mound_sat, d_mound_q6_10, d_cg;
+
             diff_gm = abs(d_ground_pipe[8] - d_mon_pipe[9]);
             h_gm    = (diff_gm < 16'sh0100) ? (16'sh0100 - diff_gm) : 16'sh0000;
             r_d_gm  <= min2(d_ground_pipe[8], d_mon_pipe[9]) - (h_gm >>> 2);
             if (diff_gm < $signed({8'd0, mon_wet[7:1], 1'b0}) && mon_wet > 8'd4) begin
-                r_mat_gm  <= 3'd2;
+                r_mat_gm  <= 4'd2;
                 r_is_g_gm <= 1'b0;
             end else if (d_mon_pipe[9] < d_ground_pipe[8]) begin
-                r_mat_gm  <= 3'd5;
+                r_mat_gm  <= 4'd5;
                 r_is_g_gm <= 1'b0;
             end else begin
                 r_mat_gm  <= mat_id_out_pipe[10];
@@ -423,7 +451,87 @@ module sdf_scene(
 
             d_all_c        = min2(d_pcarve_pipe[7], d_sbin_pipe[6]);
             r_d_pil_carved <= max2(d_pil_pipe[10], -d_all_c);
-            r_pil_mat_id   <= (-d_all_c >= d_pil_pipe[10] - 16'sh0010) ? 3'd6 : 3'd5;
+            r_pil_mat_id   <= (-d_all_c >= d_pil_pipe[10] - 16'sh0010) ? 4'd6 : 4'd5;
+
+            // Cycle 1 (using water_radius, r_world_radius, pos_x[0], pos_y[0], pos_z[0]):
+            flood_margin_c1 <= water_radius - r_world_radius;
+            cx_c1 <= {{7{pos_x[0][8]}}, pos_x[0][8:0]};
+            cz_c1 <= {{7{pos_z[0][8]}}, pos_z[0][8:0]};
+            cell_hash_c1 <= {6'd0, pos_x[0][10:9] ^ pos_z[0][10:9]};
+            cy_c1 <= pos_y[0] - (16'shFFA8 + {12'sd0, pos_x[0][10:9] ^ pos_z[0][10:9], 2'd0});
+            coral_valid_c1 <= (water_radius > r_world_radius) && ((water_radius - r_world_radius) > 16'sh0080) && (r_world_radius > 16'sh0180);
+
+            // Cycle 2:
+            coral_valid_c2 <= coral_valid_c1;
+            flood_margin_clamped = (flood_margin_c1 >>> 2);
+            if (flood_margin_clamped < 16'sh0000) begin
+                bloom_r_c2 <= 16'sh0000;
+            end else if (flood_margin_clamped > 16'sh0070) begin
+                bloom_r_c2 <= 16'sh0070;
+            end else begin
+                bloom_r_c2 <= flood_margin_clamped;
+            end
+
+            cx_abs = (cx_c1 < 16'sh0000) ? -cx_c1 : cx_c1;
+            cy_abs = (cy_c1 < 16'sh0000) ? -cy_c1 : cy_c1;
+            cz_abs = (cz_c1 < 16'sh0000) ? -cz_c1 : cz_c1;
+
+            if (cx_abs >= cy_abs && cx_abs >= cz_abs) begin
+                coral_max_c2 <= cx_abs;
+                if (cy_abs >= cz_abs) begin
+                    coral_mid_c2 <= cy_abs;
+                    coral_min_c2 <= cz_abs;
+                end else begin
+                    coral_mid_c2 <= cz_abs;
+                    coral_min_c2 <= cy_abs;
+                end
+            end else if (cy_abs >= cx_abs && cy_abs >= cz_abs) begin
+                coral_max_c2 <= cy_abs;
+                if (cx_abs >= cz_abs) begin
+                    coral_mid_c2 <= cx_abs;
+                    coral_min_c2 <= cz_abs;
+                end else begin
+                    coral_mid_c2 <= cz_abs;
+                    coral_min_c2 <= cx_abs;
+                end
+            end else begin
+                coral_max_c2 <= cz_abs;
+                if (cx_abs >= cy_abs) begin
+                    coral_mid_c2 <= cx_abs;
+                    coral_min_c2 <= cy_abs;
+                end else begin
+                    coral_mid_c2 <= cy_abs;
+                    coral_min_c2 <= cx_abs;
+                end
+            end
+
+            // Cycle 3:
+            r_coral = coral_max_c2 + (coral_mid_c2 >>> 1) + (coral_min_c2 >>> 2);
+            d_mound = r_coral - bloom_r_c2;
+
+            if (d_mound > 16'sh1FFF) begin
+                d_mound_sat = 16'sh1FFF;
+            end else if (d_mound < -16'sh2000) begin
+                d_mound_sat = -16'sh2000;
+            end else begin
+                d_mound_sat = d_mound;
+            end
+
+            d_mound_q6_10 = d_mound_sat <<< 2;
+            d_coral_pipe[0] <= (!coral_valid_c2 || (bloom_r_c2 == 16'sh0000)) ? 16'sh7FFF : d_mound_q6_10;
+
+            // Cycles 4–11:
+            for (int i = 1; i < 8; i++) begin
+                d_coral_pipe[i] <= d_coral_pipe[i-1];
+            end
+
+            // Cycle 12 Gyroid Modulation (registered before Cycle 13 SDF_OUTPUT_EVAL):
+            d_cg = d_coral_pipe[7] + (g_sum_pipe[8] >>> 2);
+            if (d_coral_pipe[7] < 16'sh7FFF) begin
+                d_coral_c12 <= d_cg - (d_cg >>> 2);
+            end else begin
+                d_coral_c12 <= 16'sh7FFF;
+            end
         end
     end
 
@@ -964,7 +1072,7 @@ module sdf_scene(
     logic signed [15:0] d_carve_mod;
     logic signed [15:0] comb_dist_out;
     logic signed [15:0] final_dist_out;
-    logic        [2:0]  final_mat_id;
+    logic        [3:0]  final_mat_id;
     logic               final_is_ground;
     logic signed [15:0] d_raw;
     logic signed [15:0] d_base;
@@ -1006,6 +1114,12 @@ module sdf_scene(
             final_mat_id    = char_mat_pipe[9];
             final_is_ground = 1'b0;
         end
+
+        if (d_coral_c12 < final_dist_out) begin
+            final_dist_out  = d_coral_c12;
+            final_mat_id    = 4'd7;
+            final_is_ground = 1'b0;
+        end
     end
 
     always_ff @(posedge clk or posedge reset) begin: SDF_OUTPUT_REG
@@ -1016,7 +1130,7 @@ module sdf_scene(
             grad_x_out     <= 16'sh0000;
             grad_y_out     <= 16'sh0000;
             grad_z_out     <= 16'sh0000;
-            mat_id_out     <= 3'd0;
+            mat_id_out     <= 4'd0;
             wave_blend_out <= 8'd0;
             is_ground_hit  <= 1'b1;
         end else begin

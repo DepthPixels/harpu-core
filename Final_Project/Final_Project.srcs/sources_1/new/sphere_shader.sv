@@ -7,7 +7,7 @@ module sphere_shader (
     input  logic        [1:0]  sphere_material,
     input  logic        [7:0]  wave_blend,
     input  logic        [8:0]  ao_in,
-    input  logic        [2:0]  mat_id,
+    input  logic        [3:0]  mat_id,
     input  logic        [7:0]  anim_phase,
     input  logic signed [15:0] ray_t,
     input  logic signed [15:0] ray_dir_x,
@@ -79,7 +79,8 @@ module sphere_shader (
 
     logic [8:0]         st0_ao;
     logic               st0_hit;
-    logic [2:0]         st0_mat_id;
+    logic [3:0]         st0_mat_id;
+    logic               st0_coral_var;
     logic [7:0]         st0_wave_blend;
     logic signed [15:0] st0_ray_t;
     logic signed [15:0] st0_ray_dir_x, st0_ray_dir_y, st0_ray_dir_z;
@@ -106,7 +107,7 @@ module sphere_shader (
             p_hz <= 32'sd0;
             st0_ao <= 9'd0;
             st0_hit <= 1'b0;
-            st0_mat_id <= 3'd0;
+            st0_mat_id <= 4'd0;
             st0_wave_blend <= 8'd0;
             st0_ray_t <= 16'sh0000;
             st0_ray_dir_x <= 16'sh0000;
@@ -117,6 +118,7 @@ module sphere_shader (
             st0_rdx <= 16'd0;
             st0_rdz <= 16'd0;
             st0_in_shadow <= 1'b0;
+            st0_coral_var <= 1'b0;
         end else begin
             if (hit == 1'b0) begin
                 p_lx <= 32'(ray_dir_x) * 32'(light_dir_x);
@@ -146,6 +148,7 @@ module sphere_shader (
             st0_rdx        <= abs(hit_x - land_x);
             st0_rdz        <= abs(hit_z - land_z);
             st0_in_shadow  <= in_shadow;
+            st0_coral_var  <= hit_x[9] ^ hit_z[9];
         end
     end
 
@@ -181,7 +184,8 @@ module sphere_shader (
     logic               st1_spec_valid;
     logic               st1_hit;
     logic        [8:0]  st1_ao;
-    logic        [2:0]  st1_mat_id;
+    logic [3:0]         st1_mat_id;
+    logic               st1_coral_var;
     logic        [7:0]  st1_wave_blend;
     logic signed [15:0] st1_along;
     logic signed [15:0] st1_across_s;
@@ -198,13 +202,14 @@ module sphere_shader (
             st1_ray_dir_x  <= 16'sh0000;
             st1_ray_dir_y  <= 16'sh0000;
             st1_ray_dir_z  <= 16'sh0000;
-            st1_mat_id     <= 3'd0;
+            st1_mat_id     <= 4'd0;
             st1_wave_blend <= 8'd0;
             st1_hit        <= 1'b0;
             st1_along      <= 16'sh0000;
             st1_across_s   <= 16'sh0000;
             st1_r_dist     <= 16'sh0000;
             st1_in_shadow  <= 1'b0;
+            st1_coral_var <= 1'b0;
         end else begin
             st1_dot        <= dp_comb;
             st1_nv         <= -nv_comb;
@@ -222,6 +227,7 @@ module sphere_shader (
             st1_along      <= 16'((32'(st0_dx) * 32'(char_sin_yaw) + 32'(st0_dz) * 32'(char_cos_yaw)) >>> 8);
             st1_across_s   <= 16'((32'(st0_dx) * 32'(char_cos_yaw) - 32'(st0_dz) * 32'(char_sin_yaw)) >>> 8);
             st1_r_dist     <= (st0_rdx > st0_rdz) ? $signed(st0_rdx + (st0_rdz >> 1)) : $signed(st0_rdz + (st0_rdx >> 1));
+            st1_coral_var <= st0_coral_var;
         end
     end
 
@@ -245,7 +251,8 @@ module sphere_shader (
     logic signed [15:0] st2_ray_dir_y;
     logic signed [15:0] st2_ray_dir_z;
     logic        [7:0]  st2_wave_blend;
-    logic        [2:0]  st2_mat_id;
+    logic [3:0]         st2_mat_id;
+    logic               st2_coral_var;
     logic               st2_spec_valid;
     logic        [8:0]  st2_ao;
     logic               st2_hit;
@@ -265,13 +272,14 @@ module sphere_shader (
             st2_ray_dir_x  <= 16'sh0000;
             st2_ray_dir_y  <= 16'sh0000;
             st2_ray_dir_z  <= 16'sh0000;
-            st2_mat_id     <= 3'd0;
+            st2_mat_id     <= 4'd0;
             st2_wave_blend <= 8'd0;
             st2_hit        <= 1'b0;
             st2_along      <= 16'sh0000;
             st2_across     <= 16'sh0000;
             st2_ring_err   <= 16'sh0000;
             st2_in_shadow  <= 1'b0;
+            st2_coral_var <= 1'b0;
         end else begin
             st2_dot        <= st1_dot;
             st2_nv         <= st1_nv;
@@ -289,6 +297,7 @@ module sphere_shader (
             st2_across     <= $signed(abs(st1_across_s));
             st2_ring_err   <= $signed(abs(st1_r_dist - shockwave_r));
             st2_in_shadow  <= st1_in_shadow;
+            st2_coral_var <= st1_coral_var;
         end
     end
 
@@ -310,7 +319,8 @@ module sphere_shader (
     logic signed [15:0] st3_ray_dir_x;
     logic signed [15:0] st3_ray_dir_y;
     logic signed [15:0] st3_ray_dir_z;
-    logic        [2:0]  st3_mat_id;
+    logic [3:0]         st3_mat_id;
+    logic               st3_coral_var;
     logic               st3_spec_valid;
     logic               st3_hit;
     logic        [8:0]  st3_ao;
@@ -352,7 +362,7 @@ module sphere_shader (
             st3_ray_dir_x  <= 16'sh0000;
             st3_ray_dir_y  <= 16'sh0000;
             st3_ray_dir_z  <= 16'sh0000;
-            st3_mat_id     <= 3'd0;
+            st3_mat_id     <= 4'd0;
             st3_wave_blend <= 8'd0;
             st3_hit        <= 1'b0;
             st3_wake_a     <= 8'd0;
@@ -392,7 +402,8 @@ module sphere_shader (
     logic signed [15:0] st4_ray_dir_x;
     logic signed [15:0] st4_ray_dir_y;
     logic signed [15:0] st4_ray_dir_z;
-    logic        [2:0]  st4_mat_id;
+    logic [3:0]         st4_mat_id;
+    logic               st4_coral_var;
     logic               st4_spec_valid;
     logic               st4_hit;
     logic        [8:0]  st4_ao;
@@ -417,11 +428,12 @@ module sphere_shader (
             st4_ray_dir_x  <= 16'sh0000;
             st4_ray_dir_y  <= 16'sh0000;
             st4_ray_dir_z  <= 16'sh0000;
-            st4_mat_id     <= 3'd0;
+            st4_mat_id     <= 4'd0;
             st4_wave_blend <= 8'd0;
             st4_hit        <= 1'b0;
             st4_vfx_a      <= 8'd0;
             st4_in_shadow  <= 1'b0;
+            st4_coral_var  <= 1'b0;
         end else begin
             st4_dot        <= st3_dot;
             st4_nv         <= st3_nv;
@@ -437,6 +449,7 @@ module sphere_shader (
             st4_hit        <= st3_hit;
             st4_in_shadow  <= st3_in_shadow;
             st4_vfx_a      <= (wake_scaled > st3_ring_a) ? wake_scaled : st3_ring_a;
+            st4_coral_var  <= st3_coral_var;
         end
     end
 
@@ -526,7 +539,8 @@ module sphere_shader (
 
     // Stage 5A -> 5B Pipeline Registers (breaks -17ns 30-level combinational chain)
     logic        st5a_hit, st5a_near_h;
-    logic [2:0]  st5a_mat_id;
+    logic [3:0]         st5a_mat_id;
+    logic               st5a_coral_var;
     logic [7:0]  st5a_wave_blend, st5a_specular, st5a_t_wave;
     logic [7:0]  st5a_r_base, st5a_g_base, st5a_b_base;
     logic [7:0]  st5a_cloud_a, st5a_far_h, st5a_mist_halo;
@@ -541,7 +555,7 @@ module sphere_shader (
         if (reset) begin
             st5a_hit        <= 1'b0;
             st5a_near_h     <= 1'b0;
-            st5a_mat_id     <= 3'd0;
+            st5a_mat_id     <= 4'd0;
             st5a_wave_blend <= 8'd0;
             st5a_specular   <= 8'd0;
             st5a_t_wave     <= 8'd0;
@@ -563,6 +577,7 @@ module sphere_shader (
             st5a_ray_dir_y  <= 16'sh0000;
             st5a_ray_t      <= 16'sh0000;
             st5a_in_shadow  <= 1'b0;
+            st5a_coral_var <= 1'b0;
         end else begin
             st5a_hit        <= st4_hit;
             st5a_near_h     <= s5a_near_h;
@@ -588,6 +603,7 @@ module sphere_shader (
             st5a_ray_dir_y  <= st4_ray_dir_y;
             st5a_ray_t      <= st4_ray_t;
             st5a_in_shadow  <= st4_in_shadow;
+            st5a_coral_var <= st4_coral_var;
         end
     end
 
@@ -628,7 +644,7 @@ module sphere_shader (
             end
         end else begin
             case (st5a_mat_id)
-                3'd1: begin // Water: translucent sunlit sand-gold shallows -> emerald-turquoise deep
+                4'd1: begin // Water: translucent sunlit sand-gold shallows -> emerald-turquoise deep
                     if (st5a_vfx_a != 8'd0) begin
                         r_base = lerp8(st5a_deep_r, 8'd238, st5a_vfx_a);
                         g_base = lerp8(st5a_deep_g, 8'd255, st5a_vfx_a);
@@ -639,30 +655,44 @@ module sphere_shader (
                         b_base = lerp8(8'd148, st5a_deep_b, st5a_wave_blend);
                     end
                 end
-                3'd2: begin // Soft Shore Foam
+                4'd2: begin // Soft Shore Foam
                     r_base = 8'd235;
                     g_base = 8'd248;
                     b_base = 8'd242;
                 end
-                3'd3: begin // Sand (Warm sunlit gold -> amber-terracotta shadow)
+                4'd3: begin // Sand (Warm sunlit gold -> amber-terracotta shadow)
                     r_base = lerp8(st5a_sand_r, 8'd255, st5a_vfx_a);
                     g_base = lerp8(st5a_sand_g, 8'd232, st5a_vfx_a);
                     b_base = lerp8(st5a_sand_b, 8'd178, st5a_vfx_a);
                 end
-                3'd4: begin // MAT_CHAR: Cloaked Surfer & Hover-Sword (Warm sunlit gold-cream -> deep indigo shadow)
+                4'd4: begin // MAT_CHAR: Cloaked Surfer & Hover-Sword (Warm sunlit gold-cream -> deep indigo shadow)
                     r_base = lerp8(8'd38, 8'd225, st5a_t_wave);
                     g_base = lerp8(8'd48, 8'd198, st5a_t_wave);
                     b_base = lerp8(8'd82, 8'd158, st5a_t_wave);
                 end
-                3'd5: begin
+                4'd5: begin
                     r_base = lerp8(8'd118, 8'd232, st5a_t_wave);
                     g_base = lerp8(8'd76,  8'd186, st5a_t_wave);
                     b_base = lerp8(8'd58,  8'd134, st5a_t_wave);
                 end
-                3'd6: begin
+                4'd6: begin // MAT_CARVED_ROCK
                     r_base = lerp8(8'd78,  8'd210, st5a_t_wave);
                     g_base = lerp8(8'd34,  8'd112, st5a_t_wave);
                     b_base = lerp8(8'd24,  8'd62,  st5a_t_wave);
+                end
+                4'd7: begin // MAT_CORAL
+                    r_base = 8'd58; // Deep reef plum-indigo
+                    g_base = 8'd28;
+                    b_base = 8'd76;
+                    if (st5a_coral_var == 1'b1) begin
+                        r_base = lerp8(r_base, 8'd215, st5a_t_wave); // Bioluminescent violet-pink
+                        g_base = lerp8(g_base, 8'd88, st5a_t_wave);
+                        b_base = lerp8(b_base, 8'd225, st5a_t_wave);
+                    end else begin
+                        r_base = lerp8(r_base, 8'd245, st5a_t_wave); // Coral-magenta
+                        g_base = lerp8(g_base, 8'd92, st5a_t_wave);
+                        b_base = lerp8(b_base, 8'd138, st5a_t_wave);
+                    end
                 end
                 default: begin
                     r_base = 8'd0;
@@ -696,8 +726,8 @@ module sphere_shader (
             st5_r_base   <= r_base;
             st5_g_base   <= g_base;
             st5_b_base   <= b_base;
-            st5_specular <= st5a_in_shadow ? 8'd0 : st5a_specular;
-            st5_ao       <= (st5a_mat_id == 3'd1 || st5a_mat_id == 3'd2) ? 9'd255 : st5a_ao;
+            st5_specular <= st5a_in_shadow ? 8'd0 : ((st5a_mat_id == 4'd7) ? (st5a_specular >> 2) : st5a_specular);
+            st5_ao       <= (st5a_mat_id == 4'd1 || st5a_mat_id == 4'd2) ? 9'd255 : st5a_ao;
             st5_hit      <= st5a_hit;
             st5_ray_t    <= st5a_ray_t;
             st5_in_shadow  <= st5a_in_shadow;

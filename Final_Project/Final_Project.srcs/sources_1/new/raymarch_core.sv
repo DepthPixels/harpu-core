@@ -84,7 +84,7 @@ module raymarch_core (
     logic signed [15:0] slot_norm_y [0:15];
     logic signed [15:0] slot_norm_z [0:15];
     logic signed [15:0] slot_sh_t [0:15];
-    logic        [2:0]  slot_mat_id [0:15];
+    logic        [3:0]  slot_mat_id [0:15];
     logic        [7:0]  slot_wave_blend [0:15];
     logic        [8:0]  slot_ao [0:15];
     logic        [2:0]  slot_sh_steps [0:15];
@@ -264,7 +264,7 @@ module raymarch_core (
     logic sdf_in_valid;
     logic sdf_valid;
     logic is_ground_hit;
-    logic [2:0]  sdf_mat_id_out;
+    logic [3:0]  sdf_mat_id_out;
     logic [7:0]  sdf_wave_blend_out;
     logic [3:0]  ray_tag_in;
     logic [3:0]  ray_tag_out;
@@ -294,7 +294,7 @@ module raymarch_core (
     // Retire Connections to Section 3
     logic pipe_we;
     logic pipe_hit;
-    logic [2:0]  pipe_mat_id;
+    logic [3:0]  pipe_mat_id;
     logic [7:0]  pipe_wave_blend;
     logic [8:0]  pipe_ao;
     logic pipe_in_shadow;
