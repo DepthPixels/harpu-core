@@ -297,6 +297,7 @@ module raymarch_core (
     logic [2:0]  pipe_mat_id;
     logic [7:0]  pipe_wave_blend;
     logic [8:0]  pipe_ao;
+    logic pipe_in_shadow;
     logic [16:0] pipe_addr;
     logic signed [15:0] pipe_ray_t;
     logic signed [15:0] pipe_ray_dir_x;
@@ -326,6 +327,7 @@ module raymarch_core (
             pipe_hit <= 1'b0;
             pipe_addr <= 17'd0;
             pipe_ao <= 9'd0;
+            pipe_in_shadow <= 1'b0;
             next_ray_dx <= 16'sh0000;
             next_ray_dy <= 16'sh0000;
             next_ray_dz <= 16'sh0100;
@@ -391,6 +393,14 @@ module raymarch_core (
                         sdf_pos_x <= slot_hit_x[issue_ptr] + (slot_norm_x[issue_ptr] >>> 3);
                         sdf_pos_y <= slot_hit_y[issue_ptr] + (slot_norm_y[issue_ptr] >>> 3);
                         sdf_pos_z <= slot_hit_z[issue_ptr] + (slot_norm_z[issue_ptr] >>> 3);
+
+                        sdf_in_valid <= 1'b1;
+                    end
+                    S_SHADOW: begin
+                        // Shadow ray issue - use shadow-specific parameters
+                        sdf_pos_x <= slot_hit_x[issue_ptr] + (slot_norm_x[issue_ptr] >>> 4) + 16'((32'(light_dir_x) * 32'(slot_sh_t[issue_ptr])) >>> 8);
+                        sdf_pos_y <= slot_hit_y[issue_ptr] + (slot_norm_y[issue_ptr] >>> 4) + 16'((32'(light_dir_y) * 32'(slot_sh_t[issue_ptr])) >>> 8);
+                        sdf_pos_z <= slot_hit_z[issue_ptr] + (slot_norm_z[issue_ptr] >>> 4) + 16'((32'(light_dir_z) * 32'(slot_sh_t[issue_ptr])) >>> 8);
 
                         sdf_in_valid <= 1'b1;
                     end
@@ -461,6 +471,7 @@ module raymarch_core (
                             pipe_hit <= 1'b0;
                             pipe_addr <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
                             pipe_ao <= 9'd0;
+                            pipe_in_shadow <= 1'b0;
                             pipe_norm_x <= 16'sh0000;
                             pipe_norm_y <= 16'sh0000;
                             pipe_norm_z <= 16'sh0000;
@@ -511,12 +522,20 @@ module raymarch_core (
                         // Wait for Normalizer to return
                     end
                     S_AO: begin
-                        // Retire Hit
-                        pipe_we <= 1'b1;
-                        pipe_hit <= 1'b1;
-                        pipe_addr <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
-                        pipe_ao <= (slot_mat_id[ray_tag_out] == 3'd1 || slot_mat_id[ray_tag_out] == 3'd2 || slot_mat_id[ray_tag_out] == 3'd3) ? 9'd256 : (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0080) ? 9'd256 : (9'd128 + {2'b0, sdf_dist[6:0]});
-                        
+                        // FPS Guard (early retire): if slot_ray_t[tag] > 16'sh0480, retire immediately from S_AO
+                        if (slot_ray_t[ray_tag_out] > 16'sh0480) begin
+                            pipe_we <= 1'b1;
+                            pipe_hit <= 1'b1;
+                            pipe_addr <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
+                            pipe_in_shadow <= 1'b0;
+                            pipe_ao <= (slot_mat_id[ray_tag_out] == 3'd1 || slot_mat_id[ray_tag_out] == 3'd2 || slot_mat_id[ray_tag_out] == 3'd3) ? 9'd256 : (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0080) ? 9'd256 : (9'd128 + {2'b0, sdf_dist[6:0]});
+                            slot_active[ray_tag_out] <= 1'b0;
+                        end else begin
+                            slot_ao[ray_tag_out] <= (slot_mat_id[ray_tag_out] == 3'd1 || slot_mat_id[ray_tag_out] == 3'd2 || slot_mat_id[ray_tag_out] == 3'd3) ? 9'd256 : (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0080) ? 9'd256 : (9'd128 + {2'b0, sdf_dist[6:0]});
+                            slot_sh_t[ray_tag_out] <= 16'sh0020;
+                            slot_sh_steps[ray_tag_out] <= 3'd0;
+                            slot_state[ray_tag_out] <= S_SHADOW;
+                        end
                         pipe_mat_id <= slot_mat_id[ray_tag_out];
                         pipe_wave_blend <= slot_wave_blend[ray_tag_out];
                         pipe_ray_t <= slot_ray_t[ray_tag_out];
@@ -527,7 +546,52 @@ module raymarch_core (
                         pipe_hit_x     <= slot_hit_x[ray_tag_out];
                         pipe_hit_z     <= slot_hit_z[ray_tag_out];
 
-                        slot_active[ray_tag_out] <= 1'b0;
+                        //slot_active[ray_tag_out] <= 1'b0;
+                    end
+                    S_SHADOW: begin
+                        // Note: sdf_dist is Q6.10, slot_sh_t is Q8.8
+                        if (sdf_dist < 16'sh0010) begin // Occluded
+                            // Retire immediately with shadow
+                            pipe_we <= 1'b1;
+                            pipe_hit <= 1'b1;
+                            pipe_addr <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
+                            pipe_ao <= slot_ao[ray_tag_out];
+                            pipe_in_shadow <= 1'b1;
+                            pipe_mat_id <= slot_mat_id[ray_tag_out];
+                            pipe_wave_blend <= slot_wave_blend[ray_tag_out];
+                            pipe_ray_t <= slot_ray_t[ray_tag_out];
+                            pipe_ray_dir_x <= slot_ray_dx[ray_tag_out];
+                            pipe_ray_dir_y <= slot_ray_dy[ray_tag_out];
+                            pipe_ray_dir_z <= slot_ray_dz[ray_tag_out];
+                            pipe_steps <= slot_step_cnt[ray_tag_out];
+                            pipe_hit_x     <= slot_hit_x[ray_tag_out];
+                            pipe_hit_z     <= slot_hit_z[ray_tag_out];
+
+                            slot_active[ray_tag_out] <= 1'b0;
+                        end else if (slot_sh_steps[ray_tag_out] >= 3'd7 || slot_sh_t[ray_tag_out] >= 16'sh0300) begin // Clear / Max Steps
+                            // Retire immediately with no shadow
+                            pipe_we <= 1'b1;
+                            pipe_hit <= 1'b1;
+                            pipe_addr <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
+                            pipe_ao <= slot_ao[ray_tag_out];
+                            pipe_in_shadow <= 1'b0;
+                            pipe_mat_id <= slot_mat_id[ray_tag_out];
+                            pipe_wave_blend <= slot_wave_blend[ray_tag_out];
+                            pipe_ray_t <= slot_ray_t[ray_tag_out];
+                            pipe_ray_dir_x <= slot_ray_dx[ray_tag_out];
+                            pipe_ray_dir_y <= slot_ray_dy[ray_tag_out];
+                            pipe_ray_dir_z <= slot_ray_dz[ray_tag_out];
+                            pipe_steps <= slot_step_cnt[ray_tag_out];
+                            pipe_hit_x     <= slot_hit_x[ray_tag_out];
+                            pipe_hit_z     <= slot_hit_z[ray_tag_out];
+
+                            slot_active[ray_tag_out] <= 1'b0;
+                        end else begin // Continue marching
+                            logic signed [15:0] sh_step;
+                            sh_step = ((sdf_dist >>> 2) < 16'sh0010) ? 16'sh0010 : (sdf_dist >>> 2);
+                            slot_sh_t[ray_tag_out] <= slot_sh_t[ray_tag_out] + sh_step;
+                            slot_sh_steps[ray_tag_out] <= slot_sh_steps[ray_tag_out] + 3'd1;
+                        end
                     end
                     default: begin
                         slot_state[ray_tag_out] <= S_MARCH;
@@ -706,7 +770,8 @@ module raymarch_core (
         .debug_view_mode(debug_view_mode),
         .steps(pipe_steps[6:0]),
         .shaded_output(shaded_output),
-        .ao_in(pipe_ao)
+        .ao_in(pipe_ao),
+        .in_shadow(pipe_in_shadow)
     );
 
 endmodule

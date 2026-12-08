@@ -32,6 +32,7 @@ module sphere_shader (
     input  logic signed [15:0] land_x,
     input  logic signed [15:0] land_z,
     input  logic signed [15:0] shockwave_r,
+    input  logic in_shadow,
 
     input  logic [1:0] debug_view_mode,
     input  logic [6:0] steps,
@@ -84,6 +85,7 @@ module sphere_shader (
     logic signed [15:0] st0_ray_dir_x, st0_ray_dir_y, st0_ray_dir_z;
     logic signed [15:0] st0_dx, st0_dz;
     logic        [15:0] st0_rdx, st0_rdz;
+    logic               st0_in_shadow;
     
     // Debug pipeline registers for stages 1A to 6B (7 register stages)
     logic [15:0] st0_dbg_rgb565_pipe [0:7];
@@ -114,6 +116,7 @@ module sphere_shader (
             st0_dz <= 16'sh0000;
             st0_rdx <= 16'd0;
             st0_rdz <= 16'd0;
+            st0_in_shadow <= 1'b0;
         end else begin
             if (hit == 1'b0) begin
                 p_lx <= 32'(ray_dir_x) * 32'(light_dir_x);
@@ -142,6 +145,7 @@ module sphere_shader (
             st0_dz         <= hit_z - char_z;
             st0_rdx        <= abs(hit_x - land_x);
             st0_rdz        <= abs(hit_z - land_z);
+            st0_in_shadow  <= in_shadow;
         end
     end
 
@@ -173,6 +177,7 @@ module sphere_shader (
     logic signed [15:0] st1_ray_dir_x;
     logic signed [15:0] st1_ray_dir_y;
     logic signed [15:0] st1_ray_dir_z;
+    logic               st1_in_shadow;
     logic               st1_spec_valid;
     logic               st1_hit;
     logic        [8:0]  st1_ao;
@@ -199,6 +204,7 @@ module sphere_shader (
             st1_along      <= 16'sh0000;
             st1_across_s   <= 16'sh0000;
             st1_r_dist     <= 16'sh0000;
+            st1_in_shadow  <= 1'b0;
         end else begin
             st1_dot        <= dp_comb;
             st1_nv         <= -nv_comb;
@@ -212,6 +218,7 @@ module sphere_shader (
             st1_mat_id     <= st0_mat_id;
             st1_wave_blend <= st0_wave_blend;
             st1_hit        <= st0_hit;
+            st1_in_shadow  <= st0_in_shadow;
             st1_along      <= 16'((32'(st0_dx) * 32'(char_sin_yaw) + 32'(st0_dz) * 32'(char_cos_yaw)) >>> 8);
             st1_across_s   <= 16'((32'(st0_dx) * 32'(char_cos_yaw) - 32'(st0_dz) * 32'(char_sin_yaw)) >>> 8);
             st1_r_dist     <= (st0_rdx > st0_rdz) ? $signed(st0_rdx + (st0_rdz >> 1)) : $signed(st0_rdz + (st0_rdx >> 1));
@@ -245,6 +252,7 @@ module sphere_shader (
     logic signed [15:0] st2_along;
     logic signed [15:0] st2_across;
     logic signed [15:0] st2_ring_err;
+    logic               st2_in_shadow;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -263,6 +271,7 @@ module sphere_shader (
             st2_along      <= 16'sh0000;
             st2_across     <= 16'sh0000;
             st2_ring_err   <= 16'sh0000;
+            st2_in_shadow  <= 1'b0;
         end else begin
             st2_dot        <= st1_dot;
             st2_nv         <= st1_nv;
@@ -279,6 +288,7 @@ module sphere_shader (
             st2_along      <= st1_along;
             st2_across     <= $signed(abs(st1_across_s));
             st2_ring_err   <= $signed(abs(st1_r_dist - shockwave_r));
+            st2_in_shadow  <= st1_in_shadow;
         end
     end
 
@@ -306,6 +316,7 @@ module sphere_shader (
     logic        [8:0]  st3_ao;
     logic        [7:0]  st3_wake_a;
     logic        [7:0]  st3_ring_a;
+    logic               st3_in_shadow;
 
     logic [7:0] wake_a_comb, ring_a_comb;
     always_comb begin
@@ -346,6 +357,7 @@ module sphere_shader (
             st3_hit        <= 1'b0;
             st3_wake_a     <= 8'd0;
             st3_ring_a     <= 8'd0;
+            st3_in_shadow  <= 1'b0;
         end else begin
             st3_dot        <= st2_dot;
             st3_nv         <= st2_nv;
@@ -359,6 +371,7 @@ module sphere_shader (
             st3_mat_id     <= st2_mat_id;
             st3_wave_blend <= st2_wave_blend;
             st3_hit        <= st2_hit;
+            st3_in_shadow  <= st2_in_shadow;
             st3_wake_a     <= wake_a_comb;
             st3_ring_a     <= ring_a_comb;
         end
@@ -384,6 +397,7 @@ module sphere_shader (
     logic               st4_hit;
     logic        [8:0]  st4_ao;
     logic        [7:0]  st4_vfx_a;
+    logic               st4_in_shadow;
 
     logic [7:0] wake_scaled;
     assign wake_scaled = 8'((16'(st3_wake_a) * 16'(char_speed)) >> 8);
@@ -407,6 +421,7 @@ module sphere_shader (
             st4_wave_blend <= 8'd0;
             st4_hit        <= 1'b0;
             st4_vfx_a      <= 8'd0;
+            st4_in_shadow  <= 1'b0;
         end else begin
             st4_dot        <= st3_dot;
             st4_nv         <= st3_nv;
@@ -420,6 +435,7 @@ module sphere_shader (
             st4_mat_id     <= st3_mat_id;
             st4_wave_blend <= st3_wave_blend;
             st4_hit        <= st3_hit;
+            st4_in_shadow  <= st3_in_shadow;
             st4_vfx_a      <= (wake_scaled > st3_ring_a) ? wake_scaled : st3_ring_a;
         end
     end
@@ -465,7 +481,7 @@ module sphere_shader (
         logic [7:0] sky_halo, fresnel_c, w_mix_c, stroke_v, taper_v, thresh_v, stroke_a, y_fade_a, mist_off;
 
         s5a_specular  = (st4_spec_valid) ? ((st4_s8 >= 16'sh0100) ? 8'd255 : ((st4_s8 > 16'sh0000) ? st4_s8[7:0] : 8'd0)) : 8'd0;
-        s5a_t_wave    = clamp(st4_dot, 0, 255);
+        s5a_t_wave    = st4_in_shadow ? (clamp(st4_dot, 0, 255) >> 2) : clamp(st4_dot, 0, 255);
         horizon_color = {8'd255, 8'd224, 8'd165};
 
         // Base sky gradient
@@ -519,6 +535,7 @@ module sphere_shader (
     logic [7:0]  st5a_vfx_a;
     logic [8:0]  st5a_ao;
     logic signed [15:0] st5a_dot, st5a_ray_dir_y, st5a_ray_t;
+    logic        st5a_in_shadow;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -545,6 +562,7 @@ module sphere_shader (
             st5a_dot        <= 16'sh0000;
             st5a_ray_dir_y  <= 16'sh0000;
             st5a_ray_t      <= 16'sh0000;
+            st5a_in_shadow  <= 1'b0;
         end else begin
             st5a_hit        <= st4_hit;
             st5a_near_h     <= s5a_near_h;
@@ -569,6 +587,7 @@ module sphere_shader (
             st5a_dot        <= st4_dot;
             st5a_ray_dir_y  <= st4_ray_dir_y;
             st5a_ray_t      <= st4_ray_t;
+            st5a_in_shadow  <= st4_in_shadow;
         end
     end
 
@@ -661,6 +680,7 @@ module sphere_shader (
     logic [7:0] st5_r_base, st5_g_base, st5_b_base, st5_specular;
     logic [8:0] st5_ao;
     logic signed [15:0] st5_ray_t;
+    logic       st5_in_shadow;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -671,14 +691,16 @@ module sphere_shader (
             st5_ao       <= 9'd0;
             st5_hit      <= 1'b0;
             st5_ray_t    <= 16'sh0000;
+            st5_in_shadow  <= 1'b0;
         end else begin
             st5_r_base   <= r_base;
             st5_g_base   <= g_base;
             st5_b_base   <= b_base;
-            st5_specular <= st5a_specular;
+            st5_specular <= st5a_in_shadow ? 8'd0 : st5a_specular;
             st5_ao       <= (st5a_mat_id == 3'd1 || st5a_mat_id == 3'd2) ? 9'd255 : st5a_ao;
             st5_hit      <= st5a_hit;
             st5_ray_t    <= st5a_ray_t;
+            st5_in_shadow  <= st5a_in_shadow;
         end
     end
 
@@ -691,6 +713,7 @@ module sphere_shader (
 
     logic [7:0] r_final, g_final, b_final;
     logic [7:0] fog;
+    logic [7:0] diffuse;
 
     // Stage 6A (Combinational): AO Modulation + Specular Add & Clamp + Fog Factor
     always_comb begin
@@ -708,6 +731,7 @@ module sphere_shader (
     // Stage 6B: Register AO-lit RGB + Fog Factor before Stage 7 Fog Lerp
     logic       st6_hit;
     logic [7:0] st6_red, st6_green, st6_blue, st6_fog;
+    logic       st6_in_shadow;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -716,12 +740,14 @@ module sphere_shader (
             st6_green <= 8'd0;
             st6_blue  <= 8'd0;
             st6_fog   <= 8'd0;
+            st6_in_shadow  <= 1'b0;
         end else begin
             st6_hit   <= st5_hit;
             st6_red   <= (st5_hit == 1'b0) ? st5_r_base : red;
             st6_green <= (st5_hit == 1'b0) ? st5_g_base : green;
             st6_blue  <= (st5_hit == 1'b0) ? st5_b_base : blue;
             st6_fog   <= fog;
+            st6_in_shadow  <= st5_in_shadow;
         end
     end
 
