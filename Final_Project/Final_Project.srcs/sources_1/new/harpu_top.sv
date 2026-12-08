@@ -80,12 +80,34 @@ module harpu_top (
         .hex_grid(hex_gridB)
     );
 
+    logic [11:0] bin_bram_addr;
+    logic [31:0] bin_bram_dout;
+    logic [7:0]  prim_wr_ctrl;
+    logic [31:0] prim_wr_data_lo, prim_wr_data_hi;
+    logic        prim_wr_strobe_dly, prim_wr_en;
+
+    always_ff @(posedge Clk or posedge reset_ah) begin
+        if (reset_ah) prim_wr_strobe_dly <= 1'b0;
+        else          prim_wr_strobe_dly <= prim_wr_ctrl[6];
+    end
+    assign prim_wr_en = (prim_wr_ctrl[6] != prim_wr_strobe_dly);
+
     mb_harpu mb_harpu_i (
+        .BRAM_PORTB_0_addr({18'd0, bin_bram_addr, 2'b00}),
+        .BRAM_PORTB_0_clk(Clk),
+        .BRAM_PORTB_0_din(32'd0),
+        .BRAM_PORTB_0_dout(bin_bram_dout),
+        .BRAM_PORTB_0_en(1'b1),
+        .BRAM_PORTB_0_rst(1'b0),
+        .BRAM_PORTB_0_we(4'd0),
         .clk_100MHz(Clk),
         .gpio_usb_int_tri_i(gpio_usb_int_tri_i),
         .gpio_usb_keycode_0_tri_o(keycode0_gpio),
         .gpio_usb_keycode_1_tri_o(keycode1_gpio),
         .gpio_usb_rst_tri_o(gpio_usb_rst_tri_o),
+        .prim_wr_ctrl_tri_o(prim_wr_ctrl),
+        .prim_wr_data_hi_tri_o(prim_wr_data_hi),
+        .prim_wr_data_lo_tri_o(prim_wr_data_lo),
         .reset_rtl_0(~reset_ah), // MicroBlaze Block Design expects active-low reset
         .uart_rtl_0_rxd(uart_rtl_0_rxd),
         .uart_rtl_0_txd(uart_rtl_0_txd),
@@ -144,7 +166,16 @@ module harpu_top (
     logic [1:0] tool_shape;
     logic [7:0] anim_phase;
     logic [7:0] cam_yaw, cam_pitch, cam_roll;
+    logic [7:0] char_yaw;
+    logic [7:0] char_speed;
+    logic [7:0] mon_rise;
+    logic [7:0] mon_wet;
+    logic [7:0] p_carve_en;
+    logic signed [15:0] p_carve_x [0:7], p_carve_y [0:7], p_carve_z [0:7];
     logic signed [15:0] origin_x, origin_y, origin_z;
+    logic signed [15:0] char_x, char_y, char_z;
+    logic signed [15:0] char_sin_yaw, char_cos_yaw;
+    logic signed [15:0] land_x, land_z, shockwave_r;
     logic signed [15:0] light_dir_x, light_dir_y, light_dir_z;
     logic signed [15:0] half_x, half_y, half_z;
 
@@ -158,6 +189,27 @@ module harpu_top (
         .origin_x(origin_x),
         .origin_y(origin_y),
         .origin_z(origin_z),
+        .char_x(char_x),
+        .char_y(char_y),
+        .char_z(char_z),
+        .char_yaw(char_yaw),
+        .char_sin_yaw(char_sin_yaw),
+        .char_cos_yaw(char_cos_yaw),
+        .char_speed(char_speed),
+        .land_x(land_x),
+        .land_z(land_z),
+        .shockwave_r(shockwave_r),
+        .mon_rise(mon_rise),
+        .mon_wet(mon_wet),
+        .p_carve_en(p_carve_en),
+        .p_carve_x(p_carve_x),
+        .p_carve_y(p_carve_y),
+        .p_carve_z(p_carve_z),
+        .bin_bram_addr(bin_bram_addr),
+        .bin_bram_dout(bin_bram_dout),
+        .prim_wr_en(prim_wr_en),
+        .prim_wr_addr(prim_wr_ctrl[5:0]),
+        .prim_wr_data({prim_wr_data_hi, prim_wr_data_lo}),
         .cam_yaw(cam_yaw),
         .cam_pitch(cam_pitch),
         .cam_roll(cam_roll),
@@ -175,7 +227,8 @@ module harpu_top (
         .sphere_material(sphere_material),
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
-        .anim_phase(anim_phase)
+        .anim_phase(anim_phase),
+        .water_radius(16'sh0400)
     );
 
     carve_controller carve_controller_inst (
@@ -189,6 +242,22 @@ module harpu_top (
         .origin_x(origin_x),
         .origin_y(origin_y),
         .origin_z(origin_z),
+        .char_x(char_x),
+        .char_y(char_y),
+        .char_z(char_z),
+        .char_yaw(char_yaw),
+        .char_sin_yaw(char_sin_yaw),
+        .char_cos_yaw(char_cos_yaw),
+        .char_speed(char_speed),
+        .land_x(land_x),
+        .land_z(land_z),
+        .shockwave_r(shockwave_r),
+        .mon_rise(mon_rise),
+        .mon_wet(mon_wet),
+        .p_carve_en(p_carve_en),
+        .p_carve_x(p_carve_x),
+        .p_carve_y(p_carve_y),
+        .p_carve_z(p_carve_z),
         .cam_yaw(cam_yaw),
         .cam_pitch(cam_pitch),
         .cam_roll(cam_roll),

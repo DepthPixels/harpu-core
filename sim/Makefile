@@ -10,6 +10,7 @@ SRCS = sim_top.sv \
        $(HDL_DIR)/raymarch_core.sv \
        $(HDL_DIR)/carve_controller.sv \
        $(HDL_DIR)/sdf_scene.sv \
+       $(HDL_DIR)/prim_lutram.sv \
        $(HDL_DIR)/math_sqrt.sv \
        $(HDL_DIR)/sphere_shader.sv \
        $(HDL_DIR)/ray_gen.sv \

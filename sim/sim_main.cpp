@@ -501,6 +501,60 @@ static SDL_GameController* open_first_controller() {
     return nullptr;
 }
 
+static int run_anim_test(const std::string& out_dir) {
+    std::cout << ">> Running HARPU animated multi-frame verification -> " << out_dir << std::endl;
+    Vsim_top* top = new Vsim_top;
+    std::vector<uint32_t> fb_pixels(FB_WIDTH * FB_HEIGHT, 0xFF101820u);
+    std::vector<uint32_t> out_pixels(WIN_WIDTH * WIN_HEIGHT, 0xFF000000u);
+
+    top->clk = 0; top->pixel_clk = 0; top->reset = 1;
+    top->usb_data = 0; top->drawX = 0; top->drawY = 0;
+    top->fps_in = 0; top->hud_en = 1; top->fb_dout_b = 0;
+    for (int i = 0; i < 10; ++i) {
+        top->clk = !top->clk; top->pixel_clk = top->clk; top->eval();
+    }
+    top->reset = 0;
+
+    uint8_t strobe = 0;
+    auto neutral_pkt = [&]() {
+        strobe ^= 1;
+        return pack_gamepad_raw(128, 128, 128, 128, 8, 0, strobe);
+    };
+
+    // Toggle animation ON via D-Pad Up (dpad = 0)
+    strobe ^= 1;
+    step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 0, 0, strobe));
+    uint64_t cycles = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+
+    auto capture_frame = [&](int frame_idx, uint64_t cyc) {
+        uint8_t hw_fps = (cyc > 0) ? (uint8_t)std::min<uint64_t>(255, 100000000ULL / cyc) : 0;
+        top->fps_in = hw_fps;
+        top->hud_en = 1;
+        for (int i = 0; i < 6; ++i) {
+            top->clk = 1; top->eval();
+            top->clk = 0; top->pixel_clk = 0; top->eval();
+        }
+        render_color_mapper_640x480(top, fb_pixels.data(), out_pixels.data());
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "anim_%02d.ppm", frame_idx);
+        std::string full_path = out_dir + "/" + buf;
+        bool ok = save_ppm(full_path, out_pixels.data(), WIN_WIDTH, WIN_HEIGHT);
+        std::cout << (ok ? "  [OK] " : "  [FAIL] ") << full_path
+                  << " | frame=" << frame_idx << " cycles=" << cyc << " hw_fps=" << (int)hw_fps << std::endl;
+    };
+
+    capture_frame(0, cycles);
+    for (int f = 1; f <= 45; ++f) {
+        cycles = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+        if (f == 15 || f == 30 || f == 45) {
+            capture_frame(f, cycles);
+        }
+    }
+
+    delete top;
+    return 0;
+}
+
 int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
 
@@ -512,6 +566,10 @@ int main(int argc, char** argv) {
         if (std::strcmp(argv[i], "--sweep-rings") == 0) {
             std::string out_dir = (i + 1 < argc) ? argv[i + 1] : ".";
             return run_rings_sweep(out_dir);
+        }
+        if (std::strcmp(argv[i], "--anim-test") == 0) {
+            std::string out_dir = (i + 1 < argc) ? argv[i + 1] : ".";
+            return run_anim_test(out_dir);
         }
     }
 
@@ -594,6 +652,7 @@ int main(int argc, char** argv) {
     top->reset = 0;
     std::cout << " OK." << std::endl;
     std::cout << ">> Simulator running! Press ESC in the SDL window to exit. <<" << std::endl;
+    std::cout << ">> Keyboard (when no gamepad): M=Mode(CARVE/LIGHT/CAM), WASD=Move, Arrows=Yaw/Pitch, P=Anim, R=Reset <<" << std::endl;
 
     bool running = true;
     uint8_t current_keycode = KEY_NONE;
@@ -661,22 +720,34 @@ int main(int argc, char** argv) {
         if (gamepad) {
             gamepad_strobe ^= 1;
             top->usb_data = pack_gamepad_packet(gamepad, gamepad_strobe);
-        } else if (mouse_active) {
-            mouse_strobe ^= 1;
-            int8_t dx = (int8_t)std::max(-128, std::min(127, accum_dx));
-            int8_t dy = (int8_t)std::max(-128, std::min(127, accum_dy));
-            accum_dx = 0;
-            accum_dy = 0;
-
-            top->usb_data = ((uint64_t)mouse_strobe << 25) |
-                            ((uint64_t)1 << 24)            | // is_mouse = 1
-                            ((uint64_t)mouse_buttons << 16) |
-                            ((uint64_t)(uint8_t)dy << 8)   |
-                            ((uint64_t)(uint8_t)dx);
-        } else if (current_keycode != KEY_NONE) {
-            top->usb_data = (uint64_t)current_keycode; // is_mouse = 0, is_gamepad = 0
         } else {
-            top->usb_data = 0;
+            // Synthesize 64-bit DualSense packet from keyboard state so CAM / ANIM / modes work without a gamepad
+            const Uint8* ks = SDL_GetKeyboardState(NULL);
+            uint8_t lx = 128, ly = 128, rx = 128, ry = 128;
+            uint8_t dpad = 0x08; // Neutral
+            uint32_t btn_mask = 0;
+
+            if (ks[SDL_SCANCODE_A]) lx = 32;
+            if (ks[SDL_SCANCODE_D]) lx = 224;
+            if (ks[SDL_SCANCODE_W]) ly = 32;
+            if (ks[SDL_SCANCODE_S]) ly = 224;
+
+            if (ks[SDL_SCANCODE_LEFT]  || ks[SDL_SCANCODE_J]) rx = 48;
+            if (ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_L]) rx = 208;
+            if (ks[SDL_SCANCODE_UP]    || ks[SDL_SCANCODE_I]) ry = 48;
+            if (ks[SDL_SCANCODE_DOWN]  || ks[SDL_SCANCODE_K]) ry = 208;
+
+            if (ks[SDL_SCANCODE_P] || ks[SDL_SCANCODE_SPACE]) dpad = 0x00; // D-Pad Up (toggle animation)
+            else if (ks[SDL_SCANCODE_G])                      dpad = 0x02; // D-Pad Right (surface_mode)
+            else if (ks[SDL_SCANCODE_T])                      dpad = 0x06; // D-Pad Left (tool_shape)
+
+            if (ks[SDL_SCANCODE_M] || ks[SDL_SCANCODE_TAB])   btn_mask |= (1u << 20); // Square (cycle control_mode)
+            if (ks[SDL_SCANCODE_R])                           btn_mask |= (1u << 22); // Circle (reset)
+            if (ks[SDL_SCANCODE_Q])                           btn_mask |= (1u << 24); // L1 (prev material)
+            if (ks[SDL_SCANCODE_E])                           btn_mask |= (1u << 25); // R1 (next material)
+
+            gamepad_strobe ^= 1;
+            top->usb_data = pack_gamepad_raw(lx, ly, rx, ry, dpad, btn_mask, gamepad_strobe);
         }
 
         bool frame_done_flag = false;

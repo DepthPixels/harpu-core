@@ -52,6 +52,22 @@ module carve_controller(
     output logic signed [15:0] origin_x,
     output logic signed [15:0] origin_y,
     output logic signed [15:0] origin_z,
+    output logic signed [15:0] char_x,
+    output logic signed [15:0] char_y,
+    output logic signed [15:0] char_z,
+    output logic        [7:0]  char_yaw,
+    output logic signed [15:0] char_sin_yaw,
+    output logic signed [15:0] char_cos_yaw,
+    output logic        [7:0]  char_speed,
+    output logic signed [15:0] land_x,
+    output logic signed [15:0] land_z,
+    output logic signed [15:0] shockwave_r,
+    output logic        [7:0]  mon_rise,
+    output logic        [7:0]  mon_wet,
+    output logic        [7:0]  p_carve_en,
+    output logic signed [15:0] p_carve_x [0:7],
+    output logic signed [15:0] p_carve_y [0:7],
+    output logic signed [15:0] p_carve_z [0:7],
     output logic        [7:0] cam_yaw,
     output logic        [7:0] cam_pitch,
     output logic        [7:0] cam_roll,
@@ -117,6 +133,12 @@ module carve_controller(
     assign r_shoulder_button = gamepad_button_data[25];
 
     logic dpad_up, dpad_down, dpad_left, dpad_right, prev_dpad_up, prev_dpad_down, prev_dpad_left, prev_dpad_right; // dpad_up, dpad_down, dpad_left later
+    logic l2_held, r2_held, prev_r2_held;
+    logic [2:0] p_carve_wr_ptr;
+    logic [9:0] mon_rise_cnt;
+    assign mon_rise = mon_rise_cnt[9:2];
+    assign l2_held = (gamepad_button_data[7:0] > 8'h20);
+    assign r2_held = (gamepad_button_data[15:8] > 8'h20);
     assign dpad_up    = (gamepad_button_data[19:16] == 4'b0000);
     assign dpad_down  = (gamepad_button_data[19:16] == 4'b0100);
     assign dpad_left  = (gamepad_button_data[19:16] == 4'b0110);
@@ -135,6 +157,9 @@ module carve_controller(
     logic signed [7:0] phi_light;
     logic signed [15:0] sin_theta_light, cos_theta_light, sin_phi_light, cos_phi_light;
     logic signed [15:0] r_sin_theta_light, r_cos_theta_light, r_sin_phi_light, r_cos_phi_light;
+    logic signed [15:0] sin_cam_yaw, cos_cam_yaw, r_sin_cam_yaw, r_cos_cam_yaw;
+    logic signed [15:0] sin_char_yaw, cos_char_yaw;
+    localparam logic signed [15:0] CHASE_DIST = 16'sh0280; // 2.5 units behind surfer
     logic signed [15:0] r_delta_x, r_delta_y, r_delta2_x, r_delta2_y;
     logic               r_mouse_packet_pulse;
 
@@ -149,6 +174,10 @@ module carve_controller(
             r_cos_theta_light    <= 16'sh0100;
             r_sin_phi_light      <= 16'sh0000;
             r_cos_phi_light      <= 16'sh0100;
+            r_sin_cam_yaw        <= 16'sh0000;
+            r_cos_cam_yaw        <= 16'sh0100;
+            char_sin_yaw         <= 16'sh0000;
+            char_cos_yaw         <= 16'sh0100;
             r_delta_x            <= 16'sh0000;
             r_delta_y            <= 16'sh0000;
             r_delta2_x           <= 16'sh0000;
@@ -165,6 +194,10 @@ module carve_controller(
             r_cos_theta_light    <= cos_theta_light;
             r_sin_phi_light      <= sin_phi_light;
             r_cos_phi_light      <= cos_phi_light;
+            r_sin_cam_yaw        <= sin_cam_yaw;
+            r_cos_cam_yaw        <= cos_cam_yaw;
+            char_sin_yaw         <= sin_char_yaw;
+            char_cos_yaw         <= cos_char_yaw;
             r_delta_x            <= delta_x;
             r_delta_y            <= delta_y;
             r_delta2_x           <= delta2_x;
@@ -236,14 +269,32 @@ module carve_controller(
             carve_y <= 16'sh005A;
             carve_z <= 16'shFF26;
             carve_radius <= 16'sh005A;
-            origin_x             <= 16'sh0000;
-            origin_y             <= 16'sh0000;
-            origin_z             <= 16'shFD80;
-            cam_yaw              <= 8'h00;
-            cam_pitch            <= 8'h00;
-            cam_roll             <= 8'h00;
+            char_x <= 16'sh0000;
+            char_y <= 16'shFF80;
+            char_z <= 16'sh0000;
+            char_yaw <= 8'h00;
+            char_speed <= 8'd0;
+            land_x <= 16'sh0000;
+            land_z <= 16'sh0000;
+            shockwave_r <= 16'sh0000;
+            mon_rise_cnt <= 10'd0;
+            mon_wet <= 8'd0;
+            p_carve_en <= 8'd0;
+            p_carve_wr_ptr <= 3'd0;
+            prev_r2_held <= 1'b0;
+            for (int i = 0; i < 8; i++) begin
+                p_carve_x[i] <= 16'sh0000;
+                p_carve_y[i] <= 16'sh0000;
+                p_carve_z[i] <= 16'sh0000;
+            end
+            origin_x <= 16'sh0000;
+            origin_y <= 16'sh00C0;
+            origin_z <= 16'shFD80;
+            cam_yaw <= 8'h00;
+            cam_pitch <= 8'd12;
+            cam_roll <= 8'h00;
             sphere_material <= 2'b00;
-            control_mode <= 2'b00;
+            control_mode <= 2'b10;
             carve_en <= 1'b1;
             prev_left_btn <= 1'b0;
             prev_triangle_button <= 1'b0;
@@ -272,6 +323,7 @@ module carve_controller(
                 prev_dpad_down <= dpad_down;
                 prev_dpad_left <= dpad_left;
                 prev_dpad_right <= dpad_right;
+                prev_r2_held <= r2_held;
                 if (anim_en) begin
                     anim_cnt <= anim_cnt + 9'd1;
                 end
@@ -281,15 +333,27 @@ module carve_controller(
                     carve_y <= 16'sh005A;
                     carve_z <= 16'shFF26;
                     carve_radius <= 16'sh005A;
+                    char_x <= 16'sh0000;
+                    char_y <= 16'shFF80;
+                    char_z <= 16'sh0000;
+                    char_yaw <= 8'h00;
+                    char_speed <= 8'd0;
+                    land_x <= 16'sh0000;
+                    land_z <= 16'sh0000;
+                    shockwave_r <= 16'sh0000;
+                    mon_rise_cnt <= 10'd0;
+            mon_wet <= 8'd0;
+                    p_carve_en <= 8'd0;
+                    p_carve_wr_ptr <= 3'd0;
                     origin_x <= 16'sh0000;
-                    origin_y <= 16'sh0000;
+                    origin_y <= 16'sh00C0;
                     origin_z <= 16'shFD80;
                     cam_yaw <= 8'h00;
-                    cam_pitch <= 8'h00;
+                    cam_pitch <= 8'd12;
                     cam_roll <= 8'h00;
                     carve_en <= 1'b1;
                     sphere_material <= 2'b00;
-                    control_mode <= 2'b00;
+                    control_mode <= 2'b10;
                     theta_light <= 8'd32; // ~45 degrees
                     phi_light   <= 8'd20; // ~28 degrees elevation
                     surface_mode <= 2'b00;
@@ -330,11 +394,49 @@ module carve_controller(
                         theta_light <= theta_light + $unsigned(r_delta_x[7:0]);
                         phi_light <= phi_light - $signed(r_delta_y[7:0]);
                     end else if (control_mode == 2'b10) begin
-                        origin_x <= origin_x + r_delta_x;
-                        origin_z <= origin_z - r_delta_y;
-                        cam_yaw <= cam_yaw + $unsigned(r_delta2_x[7:0] >> 2);
-                        cam_pitch <= cam_pitch - $unsigned(r_delta2_y[7:0] >> 2);
+                        // Left Stick: move surfer along cam_yaw
+                        char_x <= char_x + 16'((32'(-r_delta_y) * 32'(r_sin_cam_yaw) + 32'(r_delta_x) * 32'(r_cos_cam_yaw)) >>> 7);
+                        char_z <= char_z + 16'((32'(-r_delta_y) * 32'(r_cos_cam_yaw) - 32'(r_delta_x) * 32'(r_sin_cam_yaw)) >>> 7);
+                        if (r_delta_x != 16'sh0000 || r_delta_y != 16'sh0000) begin
+                            char_yaw <= cam_yaw + $unsigned(r_delta_x[7:0] <<< 2);
+                            char_speed <= (char_speed <= 8'd223) ? (char_speed + 8'd32) : 8'd255;
+                        end else begin
+                            char_speed <= (char_speed >= 8'd16) ? (char_speed - 8'd16) : 8'd0;
+                        end
+                        if (cross_button && !prev_cross_button) begin
+                            land_x <= char_x;
+                            land_z <= char_z;
+                            shockwave_r <= 16'sh0020;
+                        end
+                        if (l2_held && mon_rise_cnt < 10'd1020) begin
+                            mon_rise_cnt <= mon_rise_cnt + 10'd1;
+                            mon_wet <= (mon_wet <= 8'd247) ? (mon_wet + 8'd8) : 8'd255;
+                        end else if (mon_wet != 8'd0) begin
+                            mon_wet <= mon_wet - 8'd1;
+                        end
+                        if (r2_held && !prev_r2_held) begin
+                            p_carve_en[p_carve_wr_ptr] <= 1'b1;
+                            p_carve_x[p_carve_wr_ptr]  <= char_x + 16'((32'(16'sh0180) * 32'(char_sin_yaw)) >>> 8);
+                            p_carve_y[p_carve_wr_ptr]  <= char_y + 16'sh0040;
+                            p_carve_z[p_carve_wr_ptr]  <= char_z + 16'((32'(16'sh0180) * 32'(char_cos_yaw)) >>> 8);
+                            p_carve_wr_ptr             <= p_carve_wr_ptr + 3'd1;
+                        end
+                        // Right Stick: orbit chase camera
+                        cam_yaw <= cam_yaw + $unsigned(r_delta2_x[7:0]);
+                        cam_pitch <= cam_pitch - $unsigned(r_delta2_y[7:0]);
                     end
+
+                    if (shockwave_r != 16'sh0000) begin
+                        if (shockwave_r >= 16'sh0280)
+                            shockwave_r <= 16'sh0000;
+                        else
+                            shockwave_r <= shockwave_r + 16'sh0014;
+                    end
+
+                    // 3rd-Person Chase Camera tracking surfer
+                    origin_x <= char_x - 16'((32'(CHASE_DIST) * 32'(r_sin_cam_yaw)) >>> 8);
+                    origin_y <= char_y + 16'sh0140; // +1.25 units above surfer
+                    origin_z <= char_z - 16'((32'(CHASE_DIST) * 32'(r_cos_cam_yaw)) >>> 8);
 
                     // Change Sphere Material
                     if (l_shoulder_button && !prev_l_shoulder_button) // Rising Edge
@@ -412,6 +514,18 @@ module carve_controller(
         .theta($unsigned(phi_light)),
         .sin_out(sin_phi_light),
         .cos_out(cos_phi_light)
+    );
+
+    lut_sincos sincos_cam_yaw (
+        .theta(cam_yaw),
+        .sin_out(sin_cam_yaw),
+        .cos_out(cos_cam_yaw)
+    );
+
+    lut_sincos sincos_char_yaw (
+        .theta(char_yaw),
+        .sin_out(sin_char_yaw),
+        .cos_out(cos_char_yaw)
     );
 
 endmodule

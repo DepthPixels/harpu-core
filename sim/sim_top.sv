@@ -35,7 +35,12 @@ module sim_top (
 );
 
     logic signed [15:0] origin_x, origin_y, origin_z;
-    logic        [7:0]  cam_yaw, cam_pitch, cam_roll;
+    logic signed [15:0] char_x, char_y, char_z;
+    logic signed [15:0] char_sin_yaw, char_cos_yaw;
+    logic signed [15:0] land_x, land_z, shockwave_r;
+    logic        [7:0]  mon_rise, mon_wet, p_carve_en;
+    logic signed [15:0] p_carve_x [0:7], p_carve_y [0:7], p_carve_z [0:7];
+    logic        [7:0]  cam_yaw, cam_pitch, cam_roll, char_yaw, char_speed;
     logic signed [15:0] light_dir_x, light_dir_y, light_dir_z;
     logic signed [15:0] half_x, half_y, half_z;
     logic signed [15:0] inv_carve_radius;
@@ -52,6 +57,22 @@ module sim_top (
         .origin_x(origin_x),
         .origin_y(origin_y),
         .origin_z(origin_z),
+        .char_x(char_x),
+        .char_y(char_y),
+        .char_z(char_z),
+        .char_yaw(char_yaw),
+        .char_sin_yaw(char_sin_yaw),
+        .char_cos_yaw(char_cos_yaw),
+        .char_speed(char_speed),
+        .land_x(land_x),
+        .land_z(land_z),
+        .shockwave_r(shockwave_r),
+        .mon_rise(mon_rise),
+        .mon_wet(mon_wet),
+        .p_carve_en(p_carve_en),
+        .p_carve_x(p_carve_x),
+        .p_carve_y(p_carve_y),
+        .p_carve_z(p_carve_z),
         .cam_yaw(cam_yaw),
         .cam_pitch(cam_pitch),
         .cam_roll(cam_roll),
@@ -81,6 +102,27 @@ module sim_top (
         .origin_x(origin_x),
         .origin_y(origin_y),
         .origin_z(origin_z),
+        .char_x(char_x),
+        .char_y(char_y),
+        .char_z(char_z),
+        .char_yaw(char_yaw),
+        .char_sin_yaw(char_sin_yaw),
+        .char_cos_yaw(char_cos_yaw),
+        .char_speed(char_speed),
+        .land_x(land_x),
+        .land_z(land_z),
+        .shockwave_r(shockwave_r),
+        .mon_rise(mon_rise),
+        .mon_wet(mon_wet),
+        .p_carve_en(p_carve_en),
+        .p_carve_x(p_carve_x),
+        .p_carve_y(p_carve_y),
+        .p_carve_z(p_carve_z),
+        .bin_bram_addr(),
+        .bin_bram_dout(32'hFFFFFFFF),
+        .prim_wr_en(1'b0),
+        .prim_wr_addr(6'd0),
+        .prim_wr_data(64'd0),
         .cam_yaw(cam_yaw),
         .cam_pitch(cam_pitch),
         .cam_roll(cam_roll),
@@ -91,6 +133,7 @@ module sim_top (
         .half_y(half_y),
         .half_z(half_z),
         .carve_radius(carve_radius),
+        .water_radius(16'sh0400),
         .sphere_material(sphere_material),
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),

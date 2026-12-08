@@ -14,6 +14,69 @@
 extern HID_DEVICE hid_device;
 
 static XGpio Gpio_hex;
+static XGpio prim_data_gpio;
+static XGpio prim_ctrl_gpio;
+static volatile u32 *bin_ram = (volatile u32 *)XPAR_AXI_BRAM_CTRL_BIN_S_AXI_BASEADDR;
+static struct { u8 en; } shadow[64];
+static u8 next_prim_id;
+static u16 test_stamp_idx;
+static u8 wr_strobe;
+static u8 r2_down;
+static u8 prev_r2_down;
+static u8 prev_circle;
+
+static u8 clamp15(int v) {
+	if (v < 0) return 0;
+	if (v > 15) return 15;
+	return (u8)v;
+}
+
+static void write_prim(u8 id, u8 en, u8 op, u8 shape, u16 r, u16 x, u16 y, u16 z) {
+	u32 lo = ((u32)y << 16) | (u32)z;
+	u32 hi = ((u32)en << 31) | ((u32)op << 30) | ((u32)(shape & 3) << 28) | ((u32)(r & 0xFFF) << 16) | (u32)x;
+	XGpio_DiscreteWrite(&prim_data_gpio, 1, lo);
+	XGpio_DiscreteWrite(&prim_data_gpio, 2, hi);
+	wr_strobe ^= 1;
+	u32 ctrl = (wr_strobe << 6) | (id & 0x3F);
+	XGpio_DiscreteWrite(&prim_ctrl_gpio, 1, ctrl);
+}
+
+static void spatial_bin_clear(void) {
+	u32 i;
+	u8 id;
+	for (i = 0; i < 4096; i++) {
+		bin_ram[i] = 0xFFFFFFFF;
+	}
+	for (id = 0; id < 64; id++) {
+		write_prim(id, 0, 0, 0, 0, 0, 0, 0);
+		shadow[id].en = 0;
+	}
+	next_prim_id = 0;
+	test_stamp_idx = 0;
+}
+
+static void register_prim_bins(u8 id, u16 x, u16 y, u16 z, u16 r) {
+	int sx = (int)(s16)x, sy = (int)(s16)y, sz = (int)(s16)z, sr = (int)r;
+	u8 bx0 = clamp15(((sx - sr) >> 8) + 8);
+	u8 bx1 = clamp15(((sx + sr) >> 8) + 8);
+	u8 by0 = clamp15(((sy - sr) >> 8) + 8);
+	u8 by1 = clamp15(((sy + sr) >> 8) + 8);
+	u8 bz0 = clamp15(((sz - sr) >> 8) + 8);
+	u8 bz1 = clamp15(((sz + sr) >> 8) + 8);
+	u32 by, bz, bx;
+	for (by = by0; by <= by1; by++) {
+		for (bz = bz0; bz <= bz1; bz++) {
+			for (bx = bx0; bx <= bx1; bx++) {
+				u32 addr = (by << 8) | (bz << 4) | bx;
+				u32 w = bin_ram[addr];
+				if (((w >> 24) & 0xFF) != id && ((w >> 16) & 0xFF) != id &&
+				    ((w >> 8) & 0xFF) != id && (w & 0xFF) != id) {
+					bin_ram[addr] = (w << 8) | (id & 0xFF);
+				}
+			}
+		}
+	}
+}
 
 static BYTE addr = 1; 				//hard-wired USB address
 const char* const devclasses[] = { " Uninitialized", " HID Keyboard", " HID Mouse", " Mass storage", " DualSense " };
@@ -66,7 +129,12 @@ int main() {
     XGpio_Initialize(&Gpio_hex, XPAR_GPIO_USB_KEYCODE_DEVICE_ID);
    	XGpio_SetDataDirection(&Gpio_hex, 1, 0x00000000); //configure hex display GPIO
    	XGpio_SetDataDirection(&Gpio_hex, 2, 0x00000000); //configure hex display GPIO
-
+	XGpio_Initialize(&prim_data_gpio, XPAR_AXI_GPIO_PRIM_DATA_DEVICE_ID);
+	XGpio_SetDataDirection(&prim_data_gpio, 1, 0x00000000);
+	XGpio_SetDataDirection(&prim_data_gpio, 2, 0x00000000);
+	XGpio_Initialize(&prim_ctrl_gpio, XPAR_AXI_GPIO_PRIM_CTRL_DEVICE_ID);
+	XGpio_SetDataDirection(&prim_ctrl_gpio, 1, 0x00000000);
+	spatial_bin_clear();
 
   BYTE rcode;
 	BOOT_MOUSE_REPORT buf;		//USB mouse report
@@ -163,6 +231,20 @@ int main() {
 				// Write both channels
 				printHex(stick_data, 1);
 				printHex(btn_data, 2);
+				u8 r2_analog = gamepadbuf.buf[6];
+				u8 circle = (gamepadbuf.buf[8] & 0x40) ? 1 : 0;
+				if (r2_analog > 0x40) r2_down = 1;
+				else if (r2_analog < 0x18) r2_down = 0;
+				if (r2_down && !prev_r2_down) {
+					u16 x = (u16)(0xFF00 + (test_stamp_idx % 5) * 0x0080);
+					u8 id = next_prim_id++ & 63;
+					write_prim(id, 1, 0, 0, 0x00C0, x, 0x0040, 0x0680);
+					register_prim_bins(id, x, 0x0040, 0x0680, 0x00C0);
+					test_stamp_idx++;
+				}
+				if (circle && !prev_circle) spatial_bin_clear();
+				prev_r2_down = r2_down;
+				prev_circle = circle;
 			}
 		} else if (GetUsbTaskState() == USB_STATE_ERROR) {
 			if (!errorflag) {

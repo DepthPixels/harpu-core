@@ -11,6 +11,27 @@ module raymarch_core (
     input  logic signed [15:0] origin_x,
     input  logic signed [15:0] origin_y,
     input  logic signed [15:0] origin_z,
+    input  logic signed [15:0] char_x,
+    input  logic signed [15:0] char_y,
+    input  logic signed [15:0] char_z,
+    input  logic        [7:0]  char_yaw,
+    input  logic signed [15:0] char_sin_yaw,
+    input  logic signed [15:0] char_cos_yaw,
+    input  logic        [7:0]  char_speed,
+    input  logic signed [15:0] land_x,
+    input  logic signed [15:0] land_z,
+    input  logic signed [15:0] shockwave_r,
+    input  logic        [7:0]  mon_rise,
+    input  logic        [7:0]  mon_wet,
+    input  logic        [7:0]  p_carve_en,
+    input  logic signed [15:0] p_carve_x [0:7],
+    input  logic signed [15:0] p_carve_y [0:7],
+    input  logic signed [15:0] p_carve_z [0:7],
+    output logic        [11:0] bin_bram_addr,
+    input  logic        [31:0] bin_bram_dout,
+    input  logic               prim_wr_en,
+    input  logic        [5:0]  prim_wr_addr,
+    input  logic        [63:0] prim_wr_data,
     input  logic        [7:0]  cam_yaw,
     input  logic        [7:0]  cam_pitch,
     input  logic        [7:0]  cam_roll,
@@ -21,6 +42,7 @@ module raymarch_core (
     input  logic signed [15:0] half_y,
     input  logic signed [15:0] half_z,
     input  logic signed [15:0] carve_radius,
+    input  logic signed [15:0] water_radius,
     input  logic        [1:0]  sphere_material,
     input  logic        [1:0]  surface_mode,
     input  logic        [1:0]  tool_shape,
@@ -46,7 +68,7 @@ module raymarch_core (
         S_AO
     } slot_state_t;
 
-    logic [3:0] issue_ptr;
+    (* max_fanout = 32 *) logic [3:0] issue_ptr;
 
     slot_state_t slot_state [0:15];
     logic [15:0] slot_active;
@@ -60,6 +82,8 @@ module raymarch_core (
     logic signed [15:0] slot_norm_x [0:15];
     logic signed [15:0] slot_norm_y [0:15];
     logic signed [15:0] slot_norm_z [0:15];
+    logic        [2:0]  slot_mat_id [0:15];
+    logic        [7:0]  slot_wave_blend [0:15];
 
 
     //
@@ -219,8 +243,9 @@ module raymarch_core (
 
     // Constants
     localparam logic signed [15:0] ray_t_min = 16'sh0100;
-    localparam logic signed [15:0] ray_t_max = 16'sh0600;
+    localparam logic signed [15:0] ray_t_max = 16'sh1800;
     localparam logic signed [15:0] NORM_EPS = 16'sh0004;
+    localparam logic [15:0] MAX_STEP_CNT = 16'sd64;
 
     // Marching Slots
     logic [8:0]  slot_render_x [0:15]; // Screen Coords
@@ -234,6 +259,9 @@ module raymarch_core (
     // SDF Scene Connection Wires
     logic sdf_in_valid;
     logic sdf_valid;
+    logic is_ground_hit;
+    logic [2:0]  sdf_mat_id_out;
+    logic [7:0]  sdf_wave_blend_out;
     logic [3:0]  ray_tag_in;
     logic [3:0]  ray_tag_out;
     logic signed [15:0] sdf_pos_x;
@@ -243,6 +271,9 @@ module raymarch_core (
     logic signed [15:0] sdf_pos_y_out;
     logic signed [15:0] sdf_pos_z_out;
     logic signed [15:0] sdf_dist;
+    logic signed [15:0] sdf_grad_x;
+    logic signed [15:0] sdf_grad_y;
+    logic signed [15:0] sdf_grad_z;
 
     // Normalizer Connection Wires
     logic norm_in_valid;
@@ -259,11 +290,19 @@ module raymarch_core (
     // Retire Connections to Section 3
     logic pipe_we;
     logic pipe_hit;
-    logic [16:0] pipe_addr;
+    logic [2:0]  pipe_mat_id;
+    logic [7:0]  pipe_wave_blend;
     logic [8:0]  pipe_ao;
+    logic [16:0] pipe_addr;
+    logic signed [15:0] pipe_ray_t;
+    logic signed [15:0] pipe_ray_dir_x;
+    logic signed [15:0] pipe_ray_dir_y;
+    logic signed [15:0] pipe_ray_dir_z;
     logic signed [15:0] pipe_norm_x;
     logic signed [15:0] pipe_norm_y;
     logic signed [15:0] pipe_norm_z;
+    logic signed [15:0] pipe_hit_x;
+    logic signed [15:0] pipe_hit_z;
 
     // Pre-muxed ray direction 1 cycle ahead of issue_ptr (removes 16:1 LUT mux before DSP MACC)
     logic [3:0]         issue_ptr_next;
@@ -383,10 +422,12 @@ module raymarch_core (
             if (sdf_valid) begin
                 case (slot_state[ray_tag_out])
                     S_MARCH: begin
-                        if (sdf_dist < 16'sh0008) begin // Hit
+                        if (sdf_dist < (16'sh0008 + (slot_ray_t[ray_tag_out] >>> 6))) begin // Distance-scaled hit threshold
                             slot_hit_x[ray_tag_out] <= sdf_pos_x_out;
                             slot_hit_y[ray_tag_out] <= sdf_pos_y_out;
                             slot_hit_z[ray_tag_out] <= sdf_pos_z_out;
+                            slot_mat_id[ray_tag_out]     <= sdf_mat_id_out;
+                            slot_wave_blend[ray_tag_out] <= sdf_wave_blend_out;
 
                             // Reset Normals
                             slot_nx[ray_tag_out] <= 16'sh0000;
@@ -394,7 +435,22 @@ module raymarch_core (
                             slot_nz[ray_tag_out] <= 16'sh0000;
 
                             slot_state[ray_tag_out] <= S_NORM0;
-                        end else if (slot_ray_t[ray_tag_out] >= ray_t_max || slot_step_cnt[ray_tag_out] >= 16'd48) begin // Miss
+
+                            if (is_ground_hit == 1'b1) begin
+                                slot_nx[ray_tag_out] <= sdf_grad_x;
+                                slot_ny[ray_tag_out] <= sdf_grad_y;
+                                slot_nz[ray_tag_out] <= sdf_grad_z;
+
+                                norm_in_x <= sdf_grad_x;
+                                norm_in_y <= sdf_grad_y;
+                                norm_in_z <= sdf_grad_z;
+
+                                norm_tag_in <= ray_tag_out;
+                                norm_in_valid <= 1'b1;
+
+                                slot_state[ray_tag_out] <= S_NORM_WAIT;
+                            end
+                        end else if (slot_ray_t[ray_tag_out] >= ray_t_max || slot_step_cnt[ray_tag_out] >= MAX_STEP_CNT) begin // Miss
                             // Retire Miss
                             pipe_we <= 1'b1;
                             pipe_hit <= 1'b0;
@@ -403,6 +459,10 @@ module raymarch_core (
                             pipe_norm_x <= 16'sh0000;
                             pipe_norm_y <= 16'sh0000;
                             pipe_norm_z <= 16'sh0000;
+                            pipe_ray_t <= slot_ray_t[ray_tag_out];
+                            pipe_ray_dir_x <= slot_ray_dx[ray_tag_out];
+                            pipe_ray_dir_y <= slot_ray_dy[ray_tag_out];
+                            pipe_ray_dir_z <= slot_ray_dz[ray_tag_out];
 
                             slot_active[ray_tag_out] <= 1'b0;
                         end else begin // Continue Marching
@@ -443,14 +503,22 @@ module raymarch_core (
                     end
                     S_NORM_WAIT: begin
                         // Wait for Normalizer to return
-                        
                     end
                     S_AO: begin
                         // Retire Hit
                         pipe_we <= 1'b1;
                         pipe_hit <= 1'b1;
                         pipe_addr <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
-                        pipe_ao <= (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0080) ? 9'd256 : (9'd128 + {2'b0, sdf_dist[6:0]});
+                        pipe_ao <= (slot_mat_id[ray_tag_out] == 3'd1 || slot_mat_id[ray_tag_out] == 3'd2 || slot_mat_id[ray_tag_out] == 3'd3) ? 9'd256 : (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0080) ? 9'd256 : (9'd128 + {2'b0, sdf_dist[6:0]});
+                        
+                        pipe_mat_id <= slot_mat_id[ray_tag_out];
+                        pipe_wave_blend <= slot_wave_blend[ray_tag_out];
+                        pipe_ray_t <= slot_ray_t[ray_tag_out];
+                        pipe_ray_dir_x <= slot_ray_dx[ray_tag_out];
+                        pipe_ray_dir_y <= slot_ray_dy[ray_tag_out];
+                        pipe_ray_dir_z <= slot_ray_dz[ray_tag_out];
+                        pipe_hit_x     <= slot_hit_x[ray_tag_out];
+                        pipe_hit_z     <= slot_hit_z[ray_tag_out];
 
                         slot_active[ray_tag_out] <= 1'b0;
                     end
@@ -486,6 +554,7 @@ module raymarch_core (
         .pos_x_out(sdf_pos_x_out),
         .pos_y_out(sdf_pos_y_out),
         .pos_z_out(sdf_pos_z_out),
+        .is_ground_hit(is_ground_hit),
         .carve_en(carve_en),
         .carve_x(carve_x),
         .carve_y(carve_y),
@@ -494,8 +563,29 @@ module raymarch_core (
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
         .anim_phase(anim_phase),
+        .water_radius(water_radius),
+        .char_x(char_x),
+        .char_y(char_y),
+        .char_z(char_z),
+        .char_yaw(char_yaw),
+        .mon_rise(mon_rise),
+        .mon_wet(mon_wet),
+        .p_carve_en(p_carve_en),
+        .p_carve_x(p_carve_x),
+        .p_carve_y(p_carve_y),
+        .p_carve_z(p_carve_z),
+        .bin_bram_addr(bin_bram_addr),
+        .bin_bram_dout(bin_bram_dout),
+        .prim_wr_en(prim_wr_en),
+        .prim_wr_addr(prim_wr_addr),
+        .prim_wr_data(prim_wr_data),
         .in_valid(sdf_in_valid),
         .dist_out(sdf_dist),
+        .grad_x_out(sdf_grad_x),
+        .grad_y_out(sdf_grad_y),
+        .grad_z_out(sdf_grad_z),
+        .mat_id_out(sdf_mat_id_out),
+        .wave_blend_out(sdf_wave_blend_out),
         .out_valid(sdf_valid),
         .ray_tag_in(ray_tag_in),
         .ray_tag_out(ray_tag_out)
@@ -523,17 +613,27 @@ module raymarch_core (
     // Shading and Framebuffer Writeback
     //
 
-    logic pipe_we_r [1:6];
-    logic pipe_hit_r [1:6];
-    logic [16:0] pipe_addr_r [1:6];
+    logic pipe_we_r [1:8];
+    logic pipe_hit_r [1:8];
+    logic [2:0]  pipe_mat_id_r [1:8];
+    logic [16:0] pipe_addr_r [1:8];
     logic [15:0] shaded_output;
+    logic signed [15:0] pipe_ray_t_r [1:8];
+    logic signed [15:0] pipe_ray_dir_x_r [1:8];
+    logic signed [15:0] pipe_ray_dir_y_r [1:8];
+    logic signed [15:0] pipe_ray_dir_z_r [1:8];
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            for (int i = 1; i <= 6; i++) begin
+            for (int i = 1; i <= 8; i++) begin
                 pipe_we_r[i]   <= 1'b0;
                 pipe_hit_r[i]  <= 1'b0;
                 pipe_addr_r[i] <= 17'd0;
+                pipe_mat_id_r[i] <= 3'd0;
+                pipe_ray_t_r[i] <= 16'sh0000;
+                pipe_ray_dir_x_r[i] <= 16'sh0000;
+                pipe_ray_dir_y_r[i] <= 16'sh0000;
+                pipe_ray_dir_z_r[i] <= 16'sh0100;
             end
             fb_we   <= 1'b0;
             fb_addr <= 17'd0;
@@ -542,22 +642,40 @@ module raymarch_core (
             pipe_we_r[1]   <= pipe_we;
             pipe_hit_r[1]  <= pipe_hit;
             pipe_addr_r[1] <= pipe_addr;
+            pipe_mat_id_r[1] <= pipe_mat_id;
+            pipe_ray_t_r[1] <= pipe_ray_t;
+            pipe_ray_dir_x_r[1] <= pipe_ray_dir_x;
+            pipe_ray_dir_y_r[1] <= pipe_ray_dir_y;
+            pipe_ray_dir_z_r[1] <= pipe_ray_dir_z;
 
-            for (int i = 2; i <= 6; i++) begin
+            for (int i = 2; i <= 8; i++) begin
                 pipe_we_r[i]   <= pipe_we_r[i-1];
                 pipe_hit_r[i]  <= pipe_hit_r[i-1];
                 pipe_addr_r[i] <= pipe_addr_r[i-1];
+                pipe_mat_id_r[i] <= pipe_mat_id_r[i-1];
+                pipe_ray_t_r[i] <= pipe_ray_t_r[i-1];
+                pipe_ray_dir_x_r[i] <= pipe_ray_dir_x_r[i-1];
+                pipe_ray_dir_y_r[i] <= pipe_ray_dir_y_r[i-1];
+                pipe_ray_dir_z_r[i] <= pipe_ray_dir_z_r[i-1];
             end
 
-            fb_we   <= pipe_we_r[6];
-            fb_addr <= pipe_addr_r[6];
-            fb_din  <= (pipe_hit_r[6]) ? shaded_output : 16'h34D8; // Sky Blue for Misses
+            fb_we   <= pipe_we_r[8];
+            fb_addr <= pipe_addr_r[8];
+            fb_din  <= shaded_output; // Sky Blue for Misses
         end
     end
 
     sphere_shader sphere_shader_inst (
         .clk(clk),
         .reset(reset),
+        .hit(pipe_hit),
+        .mat_id(pipe_mat_id),
+        .wave_blend(pipe_wave_blend),
+        .anim_phase(anim_phase),
+        .ray_t(pipe_ray_t),
+        .ray_dir_x(pipe_ray_dir_x),
+        .ray_dir_y(pipe_ray_dir_y),
+        .ray_dir_z(pipe_ray_dir_z),
         .norm_x(pipe_norm_x),
         .norm_y(pipe_norm_y),
         .norm_z(pipe_norm_z),
@@ -567,6 +685,16 @@ module raymarch_core (
         .half_x(half_x),
         .half_y(half_y),
         .half_z(half_z),
+        .hit_x(pipe_hit_x),
+        .hit_z(pipe_hit_z),
+        .char_x(char_x),
+        .char_z(char_z),
+        .char_sin_yaw(char_sin_yaw),
+        .char_cos_yaw(char_cos_yaw),
+        .char_speed(char_speed),
+        .land_x(land_x),
+        .land_z(land_z),
+        .shockwave_r(shockwave_r),
         .sphere_material(sphere_material),
         .shaded_output(shaded_output),
         .ao_in(pipe_ao)
