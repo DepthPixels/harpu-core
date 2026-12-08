@@ -395,6 +395,8 @@ module sdf_scene(
     logic signed [15:0] r_d_gm, r_d_pil_carved;
     logic        [2:0]  r_mat_gm, r_pil_mat_id;
     logic               r_is_g_gm;
+    logic signed [15:0] d_ground_pipe [0:9];
+    logic [2:0] mat_id_out_pipe [0:11];
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -569,12 +571,10 @@ module sdf_scene(
     logic signed [15:0] height, wave_h, cos2_s, rip_w;
     logic signed [15:0] ground_y0 = 16'shFF00; // -1.0
     logic signed [15:0] d_ground;
-    logic signed [15:0] d_ground_pipe [0:9];
     logic signed [15:0] grad_x, grad_y, grad_z;
     logic signed [15:0] grad_x_pipe [0:9], grad_y_pipe [0:9], grad_z_pipe [0:9];
     logic signed [15:0] world_radius_c0, r_world_radius, depth_c1;
     logic [2:0] mat_id_out_comb;
-    logic [2:0] mat_id_out_pipe [0:11];
     logic [7:0] wave_blend_c1;
     logic [7:0] wave_blend_pipe [0:11];
 

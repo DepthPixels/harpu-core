@@ -126,3 +126,16 @@
 * **[AGENT] `[Simple Bug Fix]`** Fixed 2 bugs in `Vitis_Workspace/harpu/src/lw_usb_main.c`: signed `(s16)` cast for `x/y/z` in `register_prim_bins`, and moved `wr_strobe ^= 1` before `ctrl` pack in `write_prim` (removing `wr_strobe = 0` reset in `spatial_bin_clear`).
 * **[USER]** Verified Day 2 persistent `bin_bram`+`prim_lutram` carving and rising monument on Urbana hardware at **84–86 FPS**.
 * **[AGENT] `[Palette / Constant Tuning]`** Slowed monument rise rate (`10-bit mon_rise_cnt`, ~4–6s heave), raised sunken start height (`-1.50` → `-1.20`), and added `mon_wet` draining foam collar across `carve_controller.sv`, `sdf_scene.sv`, `raymarch_core.sv`, `harpu_top.sv`, and `sim/sim_top.sv`.
+
+---
+
+### Session: 2026-12-08 (Day 3 Start — Debug View Toggle & Cast Shadows Planning)
+* **[AGENT]** Read [master_continue_prompt.md](file:///F:/ECE_385_Final_Project/Documentation/master_continue_prompt.md), [agent_rules.md](file:///F:/ECE_385_Final_Project/Documentation/agent_rules.md), [harpu_final_tech_spec.md](file:///F:/ECE_385_Final_Project/Documentation/harpu_final_tech_spec.md), and [sprint_session_log.md](file:///F:/ECE_385_Final_Project/Documentation/AI_Documentation/sprint_session_log.md); laid out the Day 3 execution plan and detailed architectural specs for Step 1 (Debug View Toggle) and Step 2 (`S_SHADOW` Cast Shadows).
+* **[AGENT]** Reviewed user's Step 1 diff (`git status --short && git diff --stat`, `git diff`, exit 0) across `carve_controller.sv`, `harpu_top.sv`, `raymarch_core.sv`, `sdf_scene.sv`, and `sphere_shader.sv`: verified `sdf_scene.sv` clean; flagged `gamepad_packet_pulse` inside `tick_pulse` collision in `carve_controller.sv`, missing comma + 4 stray `hdmi_tx_*` ports + missing `debug_view_mode` wire in `harpu_top.sv`, missing `.steps` connection in `raymarch_core.sv`, and duplicate ports/declarations + unimplemented heatmap/`|N|` pipeline/mux in `sphere_shader.sv`.
+* **[AGENT] `[Simple Bug Fix]`** Applied user-requested simple syntax and plumbing fixes for Step 1 (leaving `debug_view_mode` top-level wiring and `sphere_shader.sv` debug encoding/pipeline/mux to user):
+  * `Final_Project/Final_Project.srcs/sources_1/new/carve_controller.sv` — Removed `gamepad_packet_pulse &&` inside `tick_pulse` and added `default: debug_view_mode <= 2'd0;`.
+  * `Final_Project/Final_Project.srcs/sources_1/new/harpu_top.sv`, `sim/sim_top.sv` — Removed 4 stray `hdmi_tx_*` ports (fixing missing comma) and wired `debug_view_mode[1:0]` between `carve_controller` and `raymarch_core`.
+  * `Final_Project/Final_Project.srcs/sources_1/new/raymarch_core.sv` — Connected `.steps(pipe_steps[6:0])` on `sphere_shader_inst`.
+  * `Final_Project/Final_Project.srcs/sources_1/new/sphere_shader.sv` — Removed duplicate `shockwave_r`/`shaded_output` ports and 2 duplicate `st0_dbg_rgb565_pipe` declarations (leaving a single `[0:6]` declaration).
+* **[USER]** Completed Step 1 debug color encode, 8-stage `st0_dbg_rgb565_pipe[0:7]` shift register, and Stage 7 `debug_view_mode` mux in `sphere_shader.sv`.
+* **[AGENT]** Built and verified `sim/obj_dir/Vsim_top.exe` (`mingw32-make.exe -f Makefile all`, exit 0; `Vsim_top.exe --headless`, exit 0) — Step 1 clean.

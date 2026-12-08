@@ -47,11 +47,11 @@ module raymarch_core (
     input  logic        [1:0]  surface_mode,
     input  logic        [1:0]  tool_shape,
     input  logic        [7:0]  anim_phase,
-    
+    input  logic [1:0] debug_view_mode,
+
     output logic [16:0] fb_addr,
     output logic [15:0] fb_din,
     output logic        fb_we,
-
     output logic        frame_done
 );
 
@@ -65,7 +65,8 @@ module raymarch_core (
         S_NORM2,
         S_NORM3,
         S_NORM_WAIT,
-        S_AO
+        S_AO,
+        S_SHADOW
     } slot_state_t;
 
     (* max_fanout = 32 *) logic [3:0] issue_ptr;
@@ -82,8 +83,11 @@ module raymarch_core (
     logic signed [15:0] slot_norm_x [0:15];
     logic signed [15:0] slot_norm_y [0:15];
     logic signed [15:0] slot_norm_z [0:15];
+    logic signed [15:0] slot_sh_t [0:15];
     logic        [2:0]  slot_mat_id [0:15];
     logic        [7:0]  slot_wave_blend [0:15];
+    logic        [8:0]  slot_ao [0:15];
+    logic        [2:0]  slot_sh_steps [0:15];
 
 
     //
@@ -298,6 +302,7 @@ module raymarch_core (
     logic signed [15:0] pipe_ray_dir_x;
     logic signed [15:0] pipe_ray_dir_y;
     logic signed [15:0] pipe_ray_dir_z;
+    logic [15:0] pipe_steps;
     logic signed [15:0] pipe_norm_x;
     logic signed [15:0] pipe_norm_y;
     logic signed [15:0] pipe_norm_z;
@@ -463,6 +468,7 @@ module raymarch_core (
                             pipe_ray_dir_x <= slot_ray_dx[ray_tag_out];
                             pipe_ray_dir_y <= slot_ray_dy[ray_tag_out];
                             pipe_ray_dir_z <= slot_ray_dz[ray_tag_out];
+                            pipe_steps <= slot_step_cnt[ray_tag_out];
 
                             slot_active[ray_tag_out] <= 1'b0;
                         end else begin // Continue Marching
@@ -517,6 +523,7 @@ module raymarch_core (
                         pipe_ray_dir_x <= slot_ray_dx[ray_tag_out];
                         pipe_ray_dir_y <= slot_ray_dy[ray_tag_out];
                         pipe_ray_dir_z <= slot_ray_dz[ray_tag_out];
+                        pipe_steps <= slot_step_cnt[ray_tag_out];
                         pipe_hit_x     <= slot_hit_x[ray_tag_out];
                         pipe_hit_z     <= slot_hit_z[ray_tag_out];
 
@@ -696,6 +703,8 @@ module raymarch_core (
         .land_z(land_z),
         .shockwave_r(shockwave_r),
         .sphere_material(sphere_material),
+        .debug_view_mode(debug_view_mode),
+        .steps(pipe_steps[6:0]),
         .shaded_output(shaded_output),
         .ao_in(pipe_ao)
     );

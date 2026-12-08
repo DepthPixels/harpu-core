@@ -71,6 +71,7 @@ module harpu_top (
     );
 
     logic [1:0] control_mode;
+    logic [1:0] debug_view_mode;
 
     hex_driver HexB (
         .clk(Clk),
@@ -228,6 +229,7 @@ module harpu_top (
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
         .anim_phase(anim_phase),
+        .debug_view_mode(debug_view_mode),
         .water_radius(16'sh0400)
     );
 
@@ -274,6 +276,7 @@ module harpu_top (
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
         .anim_phase(anim_phase),
+        .debug_view_mode(debug_view_mode),
         .inv_carve_radius(inv_carve_radius)
     );
 

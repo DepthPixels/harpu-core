@@ -84,7 +84,8 @@ module carve_controller(
     output logic        [1:0]  control_mode,
     output logic        [1:0]  surface_mode,
     output logic        [1:0]  tool_shape,
-    output logic        [7:0]  anim_phase
+    output logic        [7:0]  anim_phase,
+    output logic [1:0] debug_view_mode
 );
 
     logic signed [15:0] step_size = 16'sh0010;
@@ -143,6 +144,8 @@ module carve_controller(
     assign dpad_down  = (gamepad_button_data[19:16] == 4'b0100);
     assign dpad_left  = (gamepad_button_data[19:16] == 4'b0110);
     assign dpad_right = (gamepad_button_data[19:16] == 4'b0010);
+
+    logic prev_dpad_down_reg;
 
     // Signed-magnitude stick calibration
     logic signed [15:0] diff_ls_x, diff_ls_y, diff_rs_x, diff_rs_y;
@@ -312,6 +315,8 @@ module carve_controller(
             tool_shape <= 2'b00;
             anim_cnt <= 9'd0;
             anim_en <= 1'b0;
+            debug_view_mode <= 2'd0;
+            prev_dpad_down_reg <= 1'b0;
         end else if (is_gamepad) begin
             if (tick_pulse) begin
                 prev_square_button <= square_button;
@@ -324,6 +329,19 @@ module carve_controller(
                 prev_dpad_left <= dpad_left;
                 prev_dpad_right <= dpad_right;
                 prev_r2_held <= r2_held;
+                
+                // Cycle debug view mode on rising edge of dpad_down
+                if (dpad_down && !prev_dpad_down_reg) begin
+                    case (debug_view_mode)
+                        2'd0: debug_view_mode <= 2'd1;
+                        2'd1: debug_view_mode <= 2'd2;
+                        2'd2: debug_view_mode <= 2'd0;
+                        default: debug_view_mode <= 2'd0;
+                    endcase
+                end
+                
+                prev_dpad_down_reg <= dpad_down;
+                
                 if (anim_en) begin
                     anim_cnt <= anim_cnt + 9'd1;
                 end

@@ -32,7 +32,10 @@ module sphere_shader (
     input  logic signed [15:0] land_x,
     input  logic signed [15:0] land_z,
     input  logic signed [15:0] shockwave_r,
-    
+
+    input  logic [1:0] debug_view_mode,
+    input  logic [6:0] steps,
+
     output logic        [15:0] shaded_output
 );
 
@@ -81,6 +84,15 @@ module sphere_shader (
     logic signed [15:0] st0_ray_dir_x, st0_ray_dir_y, st0_ray_dir_z;
     logic signed [15:0] st0_dx, st0_dz;
     logic        [15:0] st0_rdx, st0_rdz;
+    
+    // Debug pipeline registers for stages 1A to 6B (7 register stages)
+    logic [15:0] st0_dbg_rgb565_pipe [0:7];
+
+    logic [7:0] dbg_r, dbg_g, dbg_b;
+    logic [15:0] dbg_rgb565_in;
+    logic [15:0] abs_nx, abs_ny, abs_nz;
+    logic [5:0] dbg_s;
+    logic [7:0] dbg_ramp;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -725,7 +737,79 @@ module sphere_shader (
             b_final = lerp8(st6_blue,  8'd165, st6_fog);
         end
 
-        shaded_output = {r_final[7:3], g_final[7:2], b_final[7:3]};
+        // Combinational Debug Color Encode
+        dbg_r = 8'd0; 
+        dbg_g = 8'd0; 
+        dbg_b = 8'd0;
+        dbg_s = steps[5:0];
+        dbg_ramp = {steps[3:0], 4'd0};
+        
+        abs_nx = norm_x[15] ? (~norm_x + 16'd1) : norm_x;
+        abs_ny = norm_y[15] ? (~norm_y + 16'd1) : norm_y;
+        abs_nz = norm_z[15] ? (~norm_z + 16'd1) : norm_z;
+
+        if (debug_view_mode == 2'd1) begin // step-count heatmap
+            if (steps >= 7'd63) begin
+                dbg_r = 8'd255;
+                dbg_g = 8'd0;
+                dbg_b = 8'd0;
+            end else begin
+                case (dbg_s[5:4])
+                    2'd0: begin
+                        dbg_r = 8'd0;
+                        dbg_g = dbg_ramp;
+                        dbg_b = 8'd255;
+                    end
+                    2'd1: begin
+                        dbg_r = 8'd0;
+                        dbg_g = 8'd255;
+                        dbg_b = ~dbg_ramp;
+                    end
+                    2'd2: begin
+                        dbg_r = dbg_ramp;
+                        dbg_g = 8'd255;
+                        dbg_b = 8'd0;
+                    end
+                    2'd3: begin
+                        dbg_r = 8'd255;
+                        dbg_g = ~dbg_ramp;
+                        dbg_b = 8'd0;
+                    end
+                endcase
+            end
+        end else if (debug_view_mode == 2'd2) begin // normal map |N|
+            if (hit) begin
+                dbg_r = (abs_nx >= 16'd256) ? 8'd255 : abs_nx[7:0];
+                dbg_g = (abs_ny >= 16'd256) ? 8'd255 : abs_ny[7:0];
+                dbg_b = (abs_nz >= 16'd256) ? 8'd255 : abs_nz[7:0];
+            end else begin
+                dbg_r = 8'd0;
+                dbg_g = 8'd0;
+                dbg_b = 8'd0;
+            end
+        end
+        
+        // Pack debug color into RGB565
+        dbg_rgb565_in = {dbg_r[7:3], dbg_g[7:2], dbg_b[7:3]};
+        
+        if (debug_view_mode != 2'd0)
+            shaded_output = st0_dbg_rgb565_pipe[7];
+        else
+            shaded_output = {r_final[7:3], g_final[7:2], b_final[7:3]};
+    end
+
+    // 8-Stage Shift Register for Debug Pipeline
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            for (int i = 0; i < 8; i = i + 1) begin
+                st0_dbg_rgb565_pipe[i] <= 16'd0;
+            end
+        end else begin
+            st0_dbg_rgb565_pipe[0] <= dbg_rgb565_in;
+            for (int i = 1; i < 8; i = i + 1) begin
+                st0_dbg_rgb565_pipe[i] <= st0_dbg_rgb565_pipe[i-1];
+            end
+        end
     end
 
 endmodule

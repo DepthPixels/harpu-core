@@ -45,6 +45,7 @@ module sim_top (
     logic signed [15:0] half_x, half_y, half_z;
     logic signed [15:0] inv_carve_radius;
     logic        [7:0]  anim_phase;
+    logic        [1:0]  debug_view_mode;
 
     carve_controller carve_ctrl_inst (
         .clk(clk),
@@ -89,7 +90,8 @@ module sim_top (
         .control_mode(control_mode),
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
-        .anim_phase(anim_phase)
+        .anim_phase(anim_phase),
+        .debug_view_mode(debug_view_mode)
     );
 
     raymarch_core raymarch_inst (
@@ -138,6 +140,7 @@ module sim_top (
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
         .anim_phase(anim_phase),
+        .debug_view_mode(debug_view_mode),
         .fb_addr(fb_addr),
         .fb_din(fb_din),
         .fb_we(fb_we),
