@@ -1,5 +1,12 @@
 open_project "F:/ECE_385_Final_Project/Final_Project/Final_Project.xpr"
 
+if {[llength [get_files -quiet *phys_regfile.sv]] == 0} {
+    add_files -norecurse "F:/ECE_385_Final_Project/Final_Project/Final_Project.srcs/sources_1/new/phys_regfile.sv"
+}
+
+set_property incremental_checkpoint {} [get_runs synth_1]
+set_property auto_incremental_checkpoint 0 [get_runs synth_1]
+
 reset_run synth_1
 launch_runs synth_1 -jobs 8
 wait_on_run synth_1

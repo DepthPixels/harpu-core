@@ -1,0 +1,15 @@
+Summary of Changes Made to sdf_scene.sv:
+
+1. Un-Gated Gyroid Corals + Flattened Mounds:
+   - Modified coral pipeline to always use g_sum_pipe[8] regardless of surface_mode
+   - Added vertical flattening by scaling cy_abs by 1.5x (cy_abs + (cy_abs >>> 1)) before 3-way sort in Cycle 2
+
+2. Breaching / Leaping Fish:
+   - Updated fish vertical band gate to (pos_y[0] > 16'shFF66 && pos_y[0] < 16'sh0140)
+   - Moved y_center from 16'sh0100 down to 16'shFF9A (-0.40)
+   - Increased y_arc amplitude to span 0 to ~1.05 units using (arc_tri <<< 1) + (arc_tri >>> 1)
+   - Re-oriented fish capsule along X with L = 16'sh0038, body radius R = 16'sh0014
+   - Added gentle tail wiggle (>>> 5) to fz and slimmed body thickness with (|fz_wig| <<< 1)
+
+3. Sparkling Sun-Glint Micro-Ripples on Water:
+   - Boosted high-frequency micro-ripple term by adding (+ (cos_rip >>> 1)) to gradient calculations

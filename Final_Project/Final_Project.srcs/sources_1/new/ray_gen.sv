@@ -11,6 +11,9 @@ module ray_gen (
     input  logic [7:0]  cam_yaw,
     input  logic [7:0]  cam_pitch,
     input  logic [7:0]  cam_roll,
+    input  logic [1:0] cam_pitch_frac = 2'd0,
+    input  logic [3:0] cam_roll_frac = 4'd0,
+    input  logic [3:0] cam_yaw_frac = 4'd0,
     input  logic        fpv_boost,
 
     output logic signed [15:0] ray_dir_x,
@@ -71,6 +74,37 @@ module ray_gen (
         .cos_out(cos_r_comb)
     );
 
+    // Small-angle refinement for pitch and roll
+    logic signed [15:0] sin_y_fine, cos_y_fine;
+    logic signed [15:0] sin_p_fine, cos_p_fine;
+    logic signed [15:0] sin_r_fine, cos_r_fine;
+
+    always_comb begin
+        logic [7:0] frac_y_12;
+        frac_y_12 = ({4'd0, cam_yaw_frac} << 2) + ({4'd0, cam_yaw_frac} << 1);
+        sin_y_fine = sin_y_comb + 16'((32'(cos_y_comb) * 32'($signed({1'b0, frac_y_12}))) >>> 12);
+        cos_y_fine = cos_y_comb - 16'((32'(sin_y_comb) * 32'($signed({1'b0, frac_y_12}))) >>> 12);
+    end
+    
+    // Pitch refinement stage
+    always_comb begin
+        // Scale 2-bit frac by 6 (since 1 LSB of 8-bit angle is 2*pi/256 ≈ 6.28/256)
+        // Use: frac_p = {5'd0, cam_pitch_frac, 1'b0} - {6'd0, cam_pitch_frac} or (cam_pitch_frac * 3) >>> 1
+        logic [7:0] frac_p;
+        frac_p = (cam_pitch_frac * 3) >>> 1; // This gives 0, 2, 3, 5 in Q0.8
+        
+        sin_p_fine = sin_p_comb + 16'((32'(cos_p_comb) * 32'($signed({1'b0, frac_p}))) >>> 8);
+        cos_p_fine = cos_p_comb - 16'((32'(sin_p_comb) * 32'($signed({1'b0, frac_p}))) >>> 8);
+    end
+    
+    // Roll refinement stage (4-bit sub-LSB -> 0.088 deg/LSB)
+    always_comb begin
+        logic [7:0] frac_r_12;
+        frac_r_12 = ({4'd0, cam_roll_frac} << 2) + ({4'd0, cam_roll_frac} << 1); // cam_roll_frac * 6
+        sin_r_fine = sin_r_comb + 16'((32'(cos_r_comb) * 32'($signed({1'b0, frac_r_12}))) >>> 12);
+        cos_r_fine = cos_r_comb - 16'((32'(sin_r_comb) * 32'($signed({1'b0, frac_r_12}))) >>> 12);
+    end
+
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
             sin_y <= 16'd0;
@@ -81,12 +115,12 @@ module ray_gen (
             cos_r <= 16'd0;
         end
         else begin
-            sin_y <= sin_y_comb;
-            cos_y <= cos_y_comb;
-            sin_p <= sin_p_comb;
-            cos_p <= cos_p_comb;
-            sin_r <= sin_r_comb;
-            cos_r <= cos_r_comb;
+            sin_y <= sin_y_fine;
+            cos_y <= cos_y_fine;
+            sin_p <= sin_p_fine;
+            cos_p <= cos_p_fine;
+            sin_r <= sin_r_fine;
+            cos_r <= cos_r_fine;
         end
     end
 

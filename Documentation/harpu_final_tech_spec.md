@@ -13,15 +13,18 @@
 HARPU transitions from a single-sphere sculpting demo into a **sunlit, vibrant 3D SDF hover-surfing & dynamic world-shaping game** inspired by *Sword of the Sea* (Giant Squid), pushing the Spartan-7 fabric to its limits with **100% original RTL and zero external DDR3**:
 
 ### The 90-Second Showcase Demo Loop (Tutorial Built Into the World)
-1. **Sunlit Golden Desert & Horizon:** Player spawns on sweeping golden sand dunes framed by a sunlit sky gradient, glowing sun disc, and 2-layer misty mountain + ancient ruin silhouettes.
-2. **Raise the Monument Ramp (`L2` — "Waterbending"):** Holding `L2` smoothly tilts a sunken sandstone monument out of the ocean/dunes via Y-shear + `smin` blending, with **white-aqua foaming water washing off the rising stone seam** in real time.
-3. **Carve Through the Blocking Pillar (`R2` — Persistent CSG):** Player blasts/carves a clean geometric tunnel straight through a massive blocking sandstone monolith (revealing warm scorched inner rock), persisted via the hardware Spatial Bin accelerator.
-4. **Boost Water Canal → Torus Gate → Desert-to-Ocean Restoration:** Surfing through the carved tunnel enters a high-speed glowing turquoise water canal (FOV kick + speed boost + foaming V-wake), launching off a wave crest through a glowing **Torus Gate**.
-5. **World Transformation:** Activating a gate triggers an **expanding turquoise ocean ring** (`water_radius`) with a glowing foam edge, **blooming magenta/coral Gyroid reefs**, **swirling arcs of leaping golden fish**, **shrine waterfalls**, and a **colossal undulating Sky Manta** gliding overhead casting a moving shadow across the dunes.
-6. **Hardware Telemetry Flex (`D-Pad Down`):** Live one-button toggle in `sphere_shader.sv` between:
+1. **Zone 0 — Spawn Sand Pocket & Reveal Dune:** Player spawns in a calm sunlit desert pocket framed by a glowing sky gradient, sun disc, and 2-layer misty mesa silhouettes, learning Move, Camera, and Nitrous Boost before charging up a tall golden dune for the panoramic reveal of the sunken ruin sanctuary.
+2. **Zone 1 — Shrine of the First Wake (3-Beat Slow-Mo Onboarding):**
+   * **Beat 1 (`L2` — Organic Wave-Ramp):** Holding `L2` smoothly heaves a non-uniform, organic sand/water wave-ramp ahead of the surfer via `smin` blending.
+   * **Beat 2 (`X` — Perfect-Crest + Apex Echo-Call):** Launching off the ramp lip triggers an Apex Echo-Call that disperses the colossal suspended **Water Orb** above the archway—flooding the basin into the **Large Surfing Lake** while the glowing **Carving Relic** magnetically homes into the surfer mid-air.
+   * **Beat 3 (`R2` — Temporary Landing Arc):** Mid-fall toward the new lake, `R2` carves a temporary concave landing groove that converts vertical drop energy into a horizontal slingshot boost.
+3. **Zone 2 — The Leviathan Spine (Flow, Wall-Rides & Stunt-Orb Water Gates):** Surfing through a curved avenue of tilted sandstone rib-arches, chaining **Wall-Rides**, **Trochoidal Swells**, and **Stunt-Triggered Water-Gate Orbs** to flood the outer sanctuary.
+4. **Climax — Full Ocean Restoration:** Clearing the Leviathan Spine transforms the sanctuary into a sunlit emerald trochoidal sea with **blooming magenta/coral Gyroid reefs**, **breaching golden fish**, **Golden-Hour lighting**, and a **colossal undulating Sky Manta** gliding overhead casting a moving shadow (for **Manta Shadow Surfing**).
+5. **Hardware Telemetry Flex (`D-Pad Down`):** Live one-button toggle in `sphere_shader.sv` between:
    * **Mode 0:** Full shaded game
    * **Mode 1:** Raymarch **Step-Count Heatmap** (proving live sphere-tracing & empty-space skipping)
    * **Mode 2:** Live **4-Tap Tetrahedral Normal Map** (`RGB = |N|`)
+   * **Mode 3:** **Split-Screen Telemetry Wipe** (Left = Full Shaded, Right = Live Heatmap/Normals)
 
 ---
 
@@ -62,10 +65,10 @@ HARPU transitions from a single-sphere sculpting demo into a **sunlit, vibrant 3
 
 ### B. World Distance Field (`sdf_scene.sv`)
 All scene elements evaluate deterministically in $Q8.8$ fixed-point within the 16-slot wavefront ring:
-1. **Rolling Dunes & Ocean Swells:** `d_ground = pos_y - (wave1(x, z) + wave2(x, z))` using `lut_sincos.sv`. Animated by `anim_phase` inside `water_radius`; includes a **depressed Water Canal** trench (`-box_sdf`) with faster scrolling current (`anim_phase << 1`) and a radial landing ripple around `(land_x, land_z)`.
+1. **Trochoidal Sand & Ocean Swells:** `d_ground = pos_y - (wave1(x, z) + wave2(x, z))` using `lut_sincos.sv` with asymmetric trochoidal crests (rolling as golden sand-waves when dry and translucent emerald swells inside `water_radius`), plus a radial landing ripple around `(land_x, land_z)`.
 2. **Movable Surfer Character & 3rd-Person Chase Camera (Day 2 First Step):** Stylized *Sword of the Sea* surfer SDF at `(char_x, char_y, char_z)` rotated by `char_yaw` — thin Hover-Sword box (`bx = 0.12, by = 0.03, bz = 0.45`, glowing cyan tail) + vertical cloaked surfer capsule (`r = 0.12, h = 0.35`, `mat_id = MAT_CHAR`, `is_ground_hit = 0` for 4-tap normals). Driven by Left Stick movement along `cam_yaw` and Right Stick orbit with 3rd-person chase camera (`origin_x/z = char_x/z - dist * sin/cos(cam_yaw)`, `origin_y = char_y + 1.25`).
-3. **Rising Tilted Stone Monuments ("Waterbending"):** Sheared Sharp Box (`p_y' = p_y - tilt * p_z`, 1 DSP) smoothly blended into `d_ground` via `smin(d_ground, d_monument, k)`. Outputs a 4-bit blend factor `wet_blend` (`h ∈ [0, 1]`) for automatic foam/water-wash shading along the emerging seam.
-3. **Ancient Ruins, Torus Gates & Persistent CSG Carves:** Blocking sandstone monoliths (Sharp Boxes) + glowing Torus Gates + shrine waterfall Capsules + 2 parallel spatial-bin CSG lanes (`smax` carve / `smin` ramp). Tracks `mat_id` (`SAND`, `WATER`, `MONUMENT`, `CARVED_ROCK`, `CORAL`, `FISH`, `GATE`, `MANTA`).
+3. **Organic Sand/Water Wave-Ramp (`L2` — "Waterbending"):** Non-uniform curved crest smoothly blended into `d_ground` via `smin(d_ground, d_ramp, k)`, matching the local terrain material (golden sand when dry, foaming translucent water when wet) with a `wet_blend` foam collar along the emerging seam.
+4. **Ancient Ruins, Suspended Water Orb, Stunt Orbs & CSG Carves:** Additive 4-shape `prim_lutram` architecture (Twin-Pillar Archway, Leviathan Spine rib-arches, glowing cyan-gold Stunt-Orb Water-Gate switches, suspended Water Orb + Carving Relic) + temporary sand/water `R2` landing arcs + persistent stone CSG carving via spatial bins. Tracks 4-bit `mat_id` (`SAND`, `WATER`, `FOAM`, `CHAR`, `MONUMENT`, `CARVED_ROCK`, `CORAL`, `FISH`, `EMISSIVE_ORB`).
 4. **Blooming Reef Corals (0 BRAM):** Domain-repeated (`mod` on `x, z`) inside flooded `water_radius` zones, reusing existing **Gyroid-carved Sphere** (brain coral) and **Capsule/Torus** math. Height scales smoothly with `(water_radius - dist_to_gate)` so corals visibly bloom upward out of the sand.
 5. **Swirling / Leaping Fish Band (1 SDF Term, 0 BRAM):** Domain-repeated stretched Capsule with `anim_phase` sine tail wiggle, strictly gated to flooded zones and a thin vertical band (`0.4 < pos_y < 2.2`, `ray_t < 6.0`).
 6. **Colossal Sky Manta (1 SDF Term, Day 4 Stretch):** Sine-waving Capsule + flattened ellipsoid wings circling high overhead (`pos_y > 3.5`), casting a giant moving shadow across the dunes below.
@@ -98,12 +101,12 @@ All scene elements evaluate deterministically in $Q8.8$ fixed-point within the 1
 
 * **Hover-Surf Physics (`lw_usb_main.c`):**
   * Polls PS5 DualSense (`0x054C:0x0CE6`) over MAX3421E.
-  * Evaluates `d_ground(cam_x, cam_z)` and its slope gradient $\nabla d$ in $O(1)$ for downhill acceleration, smooth wall-sliding collision, camera roll banking, and dune-crest airborne jumping.
-  * Triggers `shockwave_r` on landing and speed/FOV boost inside the Water Canal.
+  * Evaluates `d_ground(cam_x, cam_z)` and its slope gradient $\nabla d$ in $O(1)$ for downhill acceleration, Nitrous Boost, **Wall-Ride Magnetism**, **Perfect-Crest + Apex Echo-Call**, **Temporary `R2` Landing Arc** speed conversion, camera roll banking, and dune-crest airborne jumping.
+  * Triggers `shockwave_r` on landing/Echo-Call and `fpv_boost` FOV kick on Nitrous Boost and landing slingshots.
 * **Dynamic World State:**
-  * Smoothly animates rising/tilting stone monuments (`L2`), stamps persistent CSG cuts into Spatial Bins (`R2`), expands `water_radius` upon passing through each Torus Gate, and tracks `GATES: X/5`, `TIME`, `SPEED`, and `FPS` on the HUD.
+  * Drives the **3-Beat Slow-Mo Onboarding** at Shrine 1 (organic `L2` ramp → `X` Echo-Call dispersing the Water Orb + magnetic Carving Relic pickup → `R2` landing arc), tracks **Stunt-Orb Water-Gate** pickups along the Leviathan Spine, expands `water_radius` dynamically, and runs Idle Attract Mode + 1-Button Showcase Preset.
 * **Hardware PWM Audio (Teammate Module — `pwm_audio.sv`):**
-  * Surf whoosh (pitch scaled by speed), stone monument rumble (`L2`), CSG carve blast (`R2`), water splash on landing, and harmonic chime on Torus Gate activation.
+  * Surf whoosh (pitch scaled by speed), `L2` wave-ramp swell, `R2` carve/landing-arc burst, `X` Echo-Call chime, and water splash on landing.
 
 ---
 
@@ -114,5 +117,5 @@ All scene elements evaluate deterministically in $Q8.8$ fixed-point within the 1
 | **Day 1 (Dec 5–6)** | **COMPLETE:** Priority #1 Lighting (`Q6.10` `sdf_dist`, 256-entry `lut_inv_sqrt_vec3`, Hemisphere Shader) + RGB565 (`53/75` BRAM, 70.67%) + 2D Bilinear Upscaler + 3D Surf Camera + Rolling Dunes/Translucent Emerald Ocean + Skybox/Misty Cliffs/Paint-Stroke Clouds | Verified: **81 HW FPS**, BRAM **70.67%** (`< 72%`) |
 | **Day 2 (Dec 7)** | **Movable Surfer Character + 3rd-Person Chase Camera** + **Rising Tilted Monument (`smin` water-wash)** + **Persistent CSG & Direct-Mapped $16^3$ Spatial Bins** (fallback: 8–12 FF edits) + **Wake & Landing Shockwave VFX** | Verilator interactive surf + carve + raise ramp verified |
 | **Day 3 (Dec 8)** | **Real-Time Cast Shadows (`S_SHADOW`)** + **Blooming Gyroid Corals** + **1-Term Swimming Fish Band** + **Live Heatmap/Normal Debug Toggle** | Verilator PNGs + Hardware build check |
-| **Day 4 (Dec 9)** | **MicroBlaze Surf Physics & 5-Gate Tutorial Loop** + **Water Canal Boost** + **Sky Manta** + **Scanout Spray Flecks** + **Merge Teammate's PWM Audio** + **Dual-Core check (if < 60 FPS)** | Full playable 90-second game loop on physical Urbana board |
+| **Day 4 (Dec 9)** | **MicroBlaze Surf Physics, 3-Beat Slow-Mo Shrine 1 & Leviathan Spine Loop** + **Trochoidal Swells & Organic `L2` Ramp** + **Sky Manta** + **Scanout Spray Flecks** + **Merge Teammate's PWM Audio** + **Dual-Core check (if < 60 FPS)** | Full playable 90-second game loop on physical Urbana board |
 | **Day 5 (Dec 10)** | **Timing Closure (Positive WNS)** + **30-Minute Hardware Soak Test** + **Demo Script & Backup Bitstream Freeze** | Positive WNS, zero crashes, locked ≥60 FPS for Dec 11 Demo |

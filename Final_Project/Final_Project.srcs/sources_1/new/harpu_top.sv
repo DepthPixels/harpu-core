@@ -60,7 +60,14 @@ module harpu_top (
     logic signed [15:0] carve_radius;
     logic signed [15:0] inv_carve_radius;
 
+    // Phys GPIO signals (placeholder wires)
+    logic [4:0] phys_ctrl_gpio;
+    logic [31:0] phys_data_gpio;
+
     logic [7:0] fps_display;
+    logic signed [7:0] phys_char_pitch, phys_char_roll;
+    logic [1:0] phys_cam_pitch_frac;
+    logic [3:0] phys_cam_roll_frac, phys_cam_yaw_frac;
 
     hex_driver HexA (
         .clk(Clk),
@@ -80,6 +87,14 @@ module harpu_top (
         .hex_seg(hex_segB),
         .hex_grid(hex_gridB)
     );
+
+    // Phys override signals (fish position and orientation)
+    logic signed [15:0] phys_fish_x, phys_fish_z;
+    logic [7:0] phys_fish_yaw;
+
+    // Muxed fish signals
+    logic signed [15:0] mux_fish_x, mux_fish_z;
+    logic [7:0] mux_fish_yaw;
 
     logic [11:0] bin_bram_addr;
     logic [31:0] bin_bram_dout;
@@ -106,6 +121,8 @@ module harpu_top (
         .gpio_usb_keycode_0_tri_o(keycode0_gpio),
         .gpio_usb_keycode_1_tri_o(keycode1_gpio),
         .gpio_usb_rst_tri_o(gpio_usb_rst_tri_o),
+        .phys_ctrl_gpio_tri_o(phys_ctrl_gpio),
+        .phys_data_gpio_tri_o(phys_data_gpio),
         .prim_wr_ctrl_tri_o(prim_wr_ctrl),
         .prim_wr_data_hi_tri_o(prim_wr_data_hi),
         .prim_wr_data_lo_tri_o(prim_wr_data_lo),
@@ -180,6 +197,63 @@ module harpu_top (
     logic signed [15:0] light_dir_x, light_dir_y, light_dir_z;
     logic signed [15:0] half_x, half_y, half_z;
 
+    // Muxed signals
+    logic signed [15:0] mux_char_x, mux_char_y, mux_char_z;
+    logic [7:0] mux_char_yaw, mux_char_speed;
+    logic signed [15:0] mux_char_sin_yaw, mux_char_cos_yaw;
+    logic signed [15:0] mux_origin_x, mux_origin_y, mux_origin_z;
+    logic [7:0] mux_cam_yaw, mux_cam_pitch, mux_cam_roll;
+    logic signed [7:0] mux_char_pitch, mux_char_roll;
+    logic [1:0] mux_cam_pitch_frac;
+    logic [3:0] mux_cam_roll_frac, mux_cam_yaw_frac;
+    logic signed [15:0] mux_land_x, mux_land_z, mux_shockwave_r, mux_water_radius;
+    logic [7:0] mux_mon_rise, mux_mon_wet, mux_anim_phase;
+    logic [1:0] mux_debug_view_mode;
+
+    logic phys_override_en;
+    logic signed [15:0] phys_char_x, phys_char_y, phys_char_z;
+    logic [7:0] phys_char_yaw, phys_char_speed;
+    logic signed [15:0] phys_origin_x, phys_origin_y, phys_origin_z;
+    logic [7:0] phys_cam_yaw, phys_cam_pitch, phys_cam_roll;
+    logic signed [15:0] phys_land_x, phys_land_z, phys_shockwave_r, phys_water_radius;
+    logic [7:0] phys_mon_rise, phys_mon_wet, phys_anim_phase;
+    logic [1:0] phys_debug_view_mode;
+
+    phys_regfile u_phys_regfile (
+        .clk(Clk),
+        .rst(reset_ah),
+        .phys_ctrl(phys_ctrl_gpio),
+        .phys_data(phys_data_gpio),
+        .phys_override_en(phys_override_en),
+        .char_x(phys_char_x),
+        .char_y(phys_char_y),
+        .char_z(phys_char_z),
+        .char_yaw(phys_char_yaw),
+        .char_speed(phys_char_speed),
+        .char_pitch(phys_char_pitch),
+        .char_roll(phys_char_roll),
+        .origin_x(phys_origin_x),
+        .origin_y(phys_origin_y),
+        .origin_z(phys_origin_z),
+        .cam_yaw(phys_cam_yaw),
+        .cam_pitch(phys_cam_pitch),
+        .cam_roll(phys_cam_roll),
+        .cam_pitch_frac(phys_cam_pitch_frac),
+        .cam_roll_frac(phys_cam_roll_frac),
+        .cam_yaw_frac(phys_cam_yaw_frac),
+        .land_x(phys_land_x),
+        .land_z(phys_land_z),
+        .shockwave_r(phys_shockwave_r),
+        .water_radius(phys_water_radius),
+        .mon_rise(phys_mon_rise),
+        .mon_wet(phys_mon_wet),
+        .anim_phase(phys_anim_phase),
+        .debug_view_mode(phys_debug_view_mode),
+        .fish_x(phys_fish_x),
+        .fish_z(phys_fish_z),
+        .fish_yaw(phys_fish_yaw)
+    );
+
     raymarch_core raymarch_inst (
         .clk(Clk),
         .reset(reset_ah),
@@ -187,21 +261,23 @@ module harpu_top (
         .carve_x(carve_x),
         .carve_y(carve_y),
         .carve_z(carve_z),
-        .origin_x(origin_x),
-        .origin_y(origin_y),
-        .origin_z(origin_z),
-        .char_x(char_x),
-        .char_y(char_y),
-        .char_z(char_z),
-        .char_yaw(char_yaw),
-        .char_sin_yaw(char_sin_yaw),
-        .char_cos_yaw(char_cos_yaw),
-        .char_speed(char_speed),
-        .land_x(land_x),
-        .land_z(land_z),
-        .shockwave_r(shockwave_r),
-        .mon_rise(mon_rise),
-        .mon_wet(mon_wet),
+        .origin_x(mux_origin_x),
+        .origin_y(mux_origin_y),
+        .origin_z(mux_origin_z),
+        .char_x(mux_char_x),
+        .char_y(mux_char_y),
+        .char_z(mux_char_z),
+        .char_yaw(mux_char_yaw),
+        .char_sin_yaw(mux_char_sin_yaw),
+        .char_cos_yaw(mux_char_cos_yaw),
+        .char_speed(mux_char_speed),
+        .char_pitch(mux_char_pitch),
+        .char_roll(mux_char_roll),
+        .land_x(mux_land_x),
+        .land_z(mux_land_z),
+        .shockwave_r(mux_shockwave_r),
+        .mon_rise(mux_mon_rise),
+        .mon_wet(mux_mon_wet),
         .p_carve_en(p_carve_en),
         .p_carve_x(p_carve_x),
         .p_carve_y(p_carve_y),
@@ -211,9 +287,12 @@ module harpu_top (
         .prim_wr_en(prim_wr_en),
         .prim_wr_addr(prim_wr_ctrl[5:0]),
         .prim_wr_data({prim_wr_data_hi, prim_wr_data_lo}),
-        .cam_yaw(cam_yaw),
-        .cam_pitch(cam_pitch),
-        .cam_roll(cam_roll),
+        .cam_yaw(mux_cam_yaw),
+        .cam_pitch(mux_cam_pitch),
+        .cam_roll(mux_cam_roll),
+        .cam_pitch_frac(mux_cam_pitch_frac),
+        .cam_roll_frac(mux_cam_roll_frac),
+        .cam_yaw_frac(mux_cam_yaw_frac),
         .light_dir_x(light_dir_x),
         .light_dir_y(light_dir_y),
         .light_dir_z(light_dir_z),
@@ -228,9 +307,12 @@ module harpu_top (
         .sphere_material(sphere_material),
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
-        .anim_phase(anim_phase),
-        .debug_view_mode(debug_view_mode),
-        .water_radius(16'sh0400)
+        .anim_phase(mux_anim_phase),
+        .debug_view_mode(mux_debug_view_mode),
+        .water_radius(mux_water_radius),
+        .fish_x(mux_fish_x),
+        .fish_z(mux_fish_z),
+        .fish_yaw(mux_fish_yaw)
     );
 
     carve_controller carve_controller_inst (
@@ -279,6 +361,42 @@ module harpu_top (
         .debug_view_mode(debug_view_mode),
         .inv_carve_radius(inv_carve_radius)
     );
+
+    always_ff @(posedge Clk) begin
+        mux_char_x <= phys_override_en ? phys_char_x : char_x;
+        mux_char_y <= phys_override_en ? phys_char_y : char_y;
+        mux_char_z <= phys_override_en ? phys_char_z : char_z;
+        mux_char_yaw <= phys_override_en ? phys_char_yaw : char_yaw;
+        mux_char_speed <= phys_override_en ? phys_char_speed : char_speed;
+        mux_char_pitch <= phys_override_en ? phys_char_pitch : 8'sd0;
+        mux_char_roll <= phys_override_en ? phys_char_roll : 8'sd0;
+        
+        mux_origin_x <= phys_override_en ? phys_origin_x : origin_x;
+        mux_origin_y <= phys_override_en ? phys_origin_y : origin_y;
+        mux_origin_z <= phys_override_en ? phys_origin_z : origin_z;
+        
+        mux_cam_yaw <= phys_override_en ? phys_cam_yaw : cam_yaw;
+        mux_cam_pitch <= phys_override_en ? phys_cam_pitch : cam_pitch;
+        mux_cam_roll <= phys_override_en ? phys_cam_roll : cam_roll;
+        mux_cam_pitch_frac <= phys_override_en ? phys_cam_pitch_frac : 2'd0;
+        mux_cam_roll_frac <= phys_override_en ? phys_cam_roll_frac : 4'd0;
+        mux_cam_yaw_frac <= phys_override_en ? phys_cam_yaw_frac : 4'd0;
+        
+        mux_land_x <= phys_override_en ? phys_land_x : land_x;
+        mux_land_z <= phys_override_en ? phys_land_z : land_z;
+        mux_shockwave_r <= phys_override_en ? phys_shockwave_r : shockwave_r;
+        mux_water_radius <= phys_override_en ? phys_water_radius : 16'sh0400;
+        
+        mux_mon_rise <= phys_override_en ? phys_mon_rise : mon_rise;
+        mux_mon_wet <= phys_override_en ? phys_mon_wet : mon_wet;
+        
+        mux_anim_phase <= phys_override_en ? phys_anim_phase : anim_phase;
+        mux_debug_view_mode <= phys_override_en ? phys_debug_view_mode : debug_view_mode;
+        
+        mux_fish_x <= phys_override_en ? phys_fish_x : 16'sd0;
+        mux_fish_z <= phys_override_en ? phys_fish_z : 16'sd0;
+        mux_fish_yaw <= phys_override_en ? phys_fish_yaw : 8'd0;
+    end
 
     framebuffer_memory fb_mem_inst (
         .clka(Clk),
@@ -337,6 +455,13 @@ module harpu_top (
         .TMDS_CLK_N(hdmi_tmds_clk_n),          
         .TMDS_DATA_P(hdmi_tmds_data_p),         
         .TMDS_DATA_N(hdmi_tmds_data_n)          
+    );
+
+    // Instantiate lut_sincos to generate sin/cos values for character yaw
+    lut_sincos lut_sincos_inst (
+        .theta(mux_char_yaw),
+        .sin_out(mux_char_sin_yaw),
+        .cos_out(mux_char_cos_yaw)
     );
 
 endmodule

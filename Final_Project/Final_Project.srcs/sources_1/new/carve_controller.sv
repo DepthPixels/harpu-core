@@ -266,6 +266,17 @@ module carve_controller(
         end
     end
 
+    logic signed [15:0] r_move_dx, r_move_dz;
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            r_move_dx <= 16'sh0000;
+            r_move_dz <= 16'sh0000;
+        end else begin
+            r_move_dx <= 16'((32'(-r_delta_y) * 32'(r_sin_cam_yaw) + 32'(r_delta_x) * 32'(r_cos_cam_yaw)) >>> 7);
+            r_move_dz <= 16'((32'(-r_delta_y) * 32'(r_cos_cam_yaw) - 32'(r_delta_x) * 32'(r_sin_cam_yaw)) >>> 7);
+        end
+    end
+
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
             carve_x <= 16'sh005A;
@@ -412,9 +423,8 @@ module carve_controller(
                         theta_light <= theta_light + $unsigned(r_delta_x[7:0]);
                         phi_light <= phi_light - $signed(r_delta_y[7:0]);
                     end else if (control_mode == 2'b10) begin
-                        // Left Stick: move surfer along cam_yaw
-                        char_x <= char_x + 16'((32'(-r_delta_y) * 32'(r_sin_cam_yaw) + 32'(r_delta_x) * 32'(r_cos_cam_yaw)) >>> 7);
-                        char_z <= char_z + 16'((32'(-r_delta_y) * 32'(r_cos_cam_yaw) - 32'(r_delta_x) * 32'(r_sin_cam_yaw)) >>> 7);
+                        char_x <= char_x + r_move_dx;
+                        char_z <= char_z + r_move_dz;
                         if (r_delta_x != 16'sh0000 || r_delta_y != 16'sh0000) begin
                             char_yaw <= cam_yaw + $unsigned(r_delta_x[7:0] <<< 2);
                             char_speed <= (char_speed <= 8'd223) ? (char_speed + 8'd32) : 8'd255;

@@ -1,7 +1,7 @@
 {
   "design": {
     "design_info": {
-      "boundary_crc": "0xD6EEEE4C5B77544",
+      "boundary_crc": "0xFB00190F75DE651",
       "device": "xc7s50csga324-1",
       "gen_directory": "../../../../Final_Project.gen/sources_1/bd/mb_harpu",
       "name": "mb_harpu",
@@ -33,7 +33,8 @@
           "auto_pc": ""
         },
         "m08_couplers": {},
-        "m09_couplers": {}
+        "m09_couplers": {},
+        "m10_couplers": {}
       },
       "microblaze_0_axi_intc": "",
       "microblaze_0_xlconcat": "",
@@ -49,7 +50,8 @@
       "axi_bram_ctrl_bin": "",
       "bin_bram": "",
       "axi_gpio_prim_data": "",
-      "axi_gpio_prim_ctrl": ""
+      "axi_gpio_prim_ctrl": "",
+      "axi_gpio_phys": ""
     },
     "interface_ports": {
       "uart_rtl_0": {
@@ -218,6 +220,32 @@
             "physical_name": "prim_wr_ctrl_tri_o",
             "direction": "O",
             "left": "7",
+            "right": "0"
+          }
+        }
+      },
+      "phys_ctrl_gpio": {
+        "mode": "Master",
+        "vlnv_bus_definition": "xilinx.com:interface:gpio:1.0",
+        "vlnv": "xilinx.com:interface:gpio_rtl:1.0",
+        "port_maps": {
+          "TRI_O": {
+            "physical_name": "phys_ctrl_gpio_tri_o",
+            "direction": "O",
+            "left": "4",
+            "right": "0"
+          }
+        }
+      },
+      "phys_data_gpio": {
+        "mode": "Master",
+        "vlnv_bus_definition": "xilinx.com:interface:gpio:1.0",
+        "vlnv": "xilinx.com:interface:gpio_rtl:1.0",
+        "port_maps": {
+          "TRI_O": {
+            "physical_name": "phys_data_gpio_tri_o",
+            "direction": "O",
+            "left": "31",
             "right": "0"
           }
         }
@@ -522,7 +550,7 @@
         "xci_name": "mb_harpu_microblaze_0_axi_periph_0",
         "parameters": {
           "NUM_MI": {
-            "value": "10"
+            "value": "11"
           }
         },
         "interface_ports": {
@@ -577,6 +605,11 @@
             "vlnv": "xilinx.com:interface:aximm_rtl:1.0"
           },
           "M09_AXI": {
+            "mode": "Master",
+            "vlnv_bus_definition": "xilinx.com:interface:aximm:1.0",
+            "vlnv": "xilinx.com:interface:aximm_rtl:1.0"
+          },
+          "M10_AXI": {
             "mode": "Master",
             "vlnv_bus_definition": "xilinx.com:interface:aximm:1.0",
             "vlnv": "xilinx.com:interface:aximm_rtl:1.0"
@@ -771,6 +804,22 @@
           "M09_ARESETN": {
             "type": "rst",
             "direction": "I"
+          },
+          "M10_ACLK": {
+            "type": "clk",
+            "direction": "I",
+            "parameters": {
+              "ASSOCIATED_BUSIF": {
+                "value": "M10_AXI"
+              },
+              "ASSOCIATED_RESET": {
+                "value": "M10_ARESETN"
+              }
+            }
+          },
+          "M10_ARESETN": {
+            "type": "rst",
+            "direction": "I"
           }
         },
         "components": {
@@ -781,7 +830,7 @@
             "inst_hier_path": "microblaze_0_axi_periph/xbar",
             "parameters": {
               "NUM_MI": {
-                "value": "10"
+                "value": "11"
               },
               "NUM_SI": {
                 "value": "1"
@@ -804,7 +853,8 @@
                   "M06_AXI",
                   "M07_AXI",
                   "M08_AXI",
-                  "M09_AXI"
+                  "M09_AXI",
+                  "M10_AXI"
                 ]
               }
             }
@@ -1469,6 +1519,62 @@
                 ]
               }
             }
+          },
+          "m10_couplers": {
+            "interface_ports": {
+              "M_AXI": {
+                "mode": "Master",
+                "vlnv_bus_definition": "xilinx.com:interface:aximm:1.0",
+                "vlnv": "xilinx.com:interface:aximm_rtl:1.0"
+              },
+              "S_AXI": {
+                "mode": "Slave",
+                "vlnv_bus_definition": "xilinx.com:interface:aximm:1.0",
+                "vlnv": "xilinx.com:interface:aximm_rtl:1.0"
+              }
+            },
+            "ports": {
+              "M_ACLK": {
+                "type": "clk",
+                "direction": "I",
+                "parameters": {
+                  "ASSOCIATED_BUSIF": {
+                    "value": "M_AXI"
+                  },
+                  "ASSOCIATED_RESET": {
+                    "value": "M_ARESETN"
+                  }
+                }
+              },
+              "M_ARESETN": {
+                "type": "rst",
+                "direction": "I"
+              },
+              "S_ACLK": {
+                "type": "clk",
+                "direction": "I",
+                "parameters": {
+                  "ASSOCIATED_BUSIF": {
+                    "value": "S_AXI"
+                  },
+                  "ASSOCIATED_RESET": {
+                    "value": "S_ARESETN"
+                  }
+                }
+              },
+              "S_ARESETN": {
+                "type": "rst",
+                "direction": "I"
+              }
+            },
+            "interface_nets": {
+              "m10_couplers_to_m10_couplers": {
+                "interface_ports": [
+                  "S_AXI",
+                  "M_AXI"
+                ]
+              }
+            }
           }
         },
         "interface_nets": {
@@ -1530,6 +1636,12 @@
             "interface_ports": [
               "M09_AXI",
               "m09_couplers/M_AXI"
+            ]
+          },
+          "m10_couplers_to_microblaze_0_axi_periph": {
+            "interface_ports": [
+              "M10_AXI",
+              "m10_couplers/M_AXI"
             ]
           },
           "microblaze_0_axi_periph_to_s00_couplers": {
@@ -1603,6 +1715,12 @@
               "xbar/M09_AXI",
               "m09_couplers/S_AXI"
             ]
+          },
+          "xbar_to_m10_couplers": {
+            "interface_ports": [
+              "xbar/M10_AXI",
+              "m10_couplers/S_AXI"
+            ]
           }
         },
         "nets": {
@@ -1622,6 +1740,7 @@
               "m07_couplers/M_ACLK",
               "m08_couplers/M_ACLK",
               "m09_couplers/M_ACLK",
+              "m10_couplers/M_ACLK",
               "m00_couplers/S_ACLK",
               "m01_couplers/S_ACLK",
               "m02_couplers/S_ACLK",
@@ -1631,7 +1750,8 @@
               "m06_couplers/S_ACLK",
               "m07_couplers/S_ACLK",
               "m08_couplers/S_ACLK",
-              "m09_couplers/S_ACLK"
+              "m09_couplers/S_ACLK",
+              "m10_couplers/S_ACLK"
             ]
           },
           "microblaze_0_axi_periph_ARESETN_net": {
@@ -1650,6 +1770,7 @@
               "m07_couplers/M_ARESETN",
               "m08_couplers/M_ARESETN",
               "m09_couplers/M_ARESETN",
+              "m10_couplers/M_ARESETN",
               "m00_couplers/S_ARESETN",
               "m01_couplers/S_ARESETN",
               "m02_couplers/S_ARESETN",
@@ -1659,7 +1780,8 @@
               "m06_couplers/S_ARESETN",
               "m07_couplers/S_ARESETN",
               "m08_couplers/S_ARESETN",
-              "m09_couplers/S_ARESETN"
+              "m09_couplers/S_ARESETN",
+              "m10_couplers/S_ARESETN"
             ]
           }
         }
@@ -1855,6 +1977,26 @@
             "value": "8"
           }
         }
+      },
+      "axi_gpio_phys": {
+        "vlnv": "xilinx.com:ip:axi_gpio:2.0",
+        "xci_name": "mb_harpu_axi_gpio_0_5",
+        "xci_path": "ip\\mb_harpu_axi_gpio_0_5\\mb_harpu_axi_gpio_0_5.xci",
+        "inst_hier_path": "axi_gpio_phys",
+        "parameters": {
+          "C_ALL_OUTPUTS": {
+            "value": "1"
+          },
+          "C_ALL_OUTPUTS_2": {
+            "value": "1"
+          },
+          "C_GPIO_WIDTH": {
+            "value": "5"
+          },
+          "C_IS_DUAL": {
+            "value": "1"
+          }
+        }
       }
     },
     "interface_nets": {
@@ -1868,6 +2010,18 @@
         "interface_ports": [
           "bin_bram/BRAM_PORTA",
           "axi_bram_ctrl_bin/BRAM_PORTA"
+        ]
+      },
+      "axi_gpio_phys_GPIO": {
+        "interface_ports": [
+          "phys_ctrl_gpio",
+          "axi_gpio_phys/GPIO"
+        ]
+      },
+      "axi_gpio_phys_GPIO2": {
+        "interface_ports": [
+          "phys_data_gpio",
+          "axi_gpio_phys/GPIO2"
         ]
       },
       "axi_gpio_prim_ctrl_GPIO": {
@@ -1976,6 +2130,12 @@
         "interface_ports": [
           "microblaze_0_axi_periph/M09_AXI",
           "axi_gpio_prim_data/S_AXI"
+        ]
+      },
+      "microblaze_0_axi_periph_M10_AXI": {
+        "interface_ports": [
+          "microblaze_0_axi_periph/M10_AXI",
+          "axi_gpio_phys/S_AXI"
         ]
       },
       "microblaze_0_debug": {
@@ -2100,7 +2260,9 @@
           "axi_gpio_prim_ctrl/s_axi_aclk",
           "microblaze_0_axi_periph/M08_ACLK",
           "axi_gpio_prim_data/s_axi_aclk",
-          "microblaze_0_axi_periph/M09_ACLK"
+          "microblaze_0_axi_periph/M09_ACLK",
+          "axi_gpio_phys/s_axi_aclk",
+          "microblaze_0_axi_periph/M10_ACLK"
         ]
       },
       "microblaze_0_intr": {
@@ -2152,7 +2314,9 @@
           "axi_gpio_prim_ctrl/s_axi_aresetn",
           "microblaze_0_axi_periph/M08_ARESETN",
           "axi_gpio_prim_data/s_axi_aresetn",
-          "microblaze_0_axi_periph/M09_ARESETN"
+          "microblaze_0_axi_periph/M09_ARESETN",
+          "axi_gpio_phys/s_axi_aresetn",
+          "microblaze_0_axi_periph/M10_ARESETN"
         ]
       },
       "usb_spi_miso_1": {
@@ -2171,6 +2335,11 @@
                 "address_block": "/axi_bram_ctrl_bin/S_AXI/Mem0",
                 "offset": "0xC0000000",
                 "range": "16K"
+              },
+              "SEG_axi_gpio_phys_Reg": {
+                "address_block": "/axi_gpio_phys/S_AXI/Reg",
+                "offset": "0x40050000",
+                "range": "64K"
               },
               "SEG_axi_gpio_prim_ctrl_Reg": {
                 "address_block": "/axi_gpio_prim_ctrl/S_AXI/Reg",

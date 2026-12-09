@@ -602,7 +602,7 @@
 /******************************************************************/
 
 /* Definitions for driver GPIO */
-#define XPAR_XGPIO_NUM_INSTANCES 5
+#define XPAR_XGPIO_NUM_INSTANCES 6
 
 /* Definitions for peripheral GPIO_USB_INT */
 #define XPAR_GPIO_USB_INT_BASEADDR 0x40000000
@@ -644,6 +644,14 @@
 #define XPAR_AXI_GPIO_PRIM_DATA_IS_DUAL 1
 
 
+/* Definitions for peripheral AXI_GPIO_PHYS */
+#define XPAR_AXI_GPIO_PHYS_BASEADDR 0x40050000
+#define XPAR_AXI_GPIO_PHYS_HIGHADDR 0x4005FFFF
+#define XPAR_AXI_GPIO_PHYS_DEVICE_ID 5
+#define XPAR_AXI_GPIO_PHYS_INTERRUPT_PRESENT 0
+#define XPAR_AXI_GPIO_PHYS_IS_DUAL 1
+
+
 /******************************************************************/
 
 /* Canonical definitions for peripheral GPIO_USB_INT */
@@ -680,6 +688,13 @@
 #define XPAR_GPIO_4_DEVICE_ID XPAR_AXI_GPIO_PRIM_DATA_DEVICE_ID
 #define XPAR_GPIO_4_INTERRUPT_PRESENT 0
 #define XPAR_GPIO_4_IS_DUAL 1
+
+/* Canonical definitions for peripheral AXI_GPIO_PHYS */
+#define XPAR_GPIO_5_BASEADDR 0x40050000
+#define XPAR_GPIO_5_HIGHADDR 0x4005FFFF
+#define XPAR_GPIO_5_DEVICE_ID XPAR_AXI_GPIO_PHYS_DEVICE_ID
+#define XPAR_GPIO_5_INTERRUPT_PRESENT 0
+#define XPAR_GPIO_5_IS_DUAL 1
 
 
 /******************************************************************/

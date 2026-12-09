@@ -33,6 +33,10 @@ module sphere_shader (
     input  logic signed [15:0] land_z,
     input  logic signed [15:0] shockwave_r,
     input  logic in_shadow,
+    input logic in_underwater,
+    input logic [7:0] water_depth,
+    input logic signed [7:0] water_gx,
+    input logic signed [7:0] water_gz,
 
     input  logic [1:0] debug_view_mode,
     input  logic [6:0] steps,
@@ -87,15 +91,40 @@ module sphere_shader (
     logic signed [15:0] st0_dx, st0_dz;
     logic        [15:0] st0_rdx, st0_rdz;
     logic               st0_in_shadow;
+    logic               st0_underwater;
+    logic [7:0]         st0_water_depth;
     
     // Debug pipeline registers for stages 1A to 6B (7 register stages)
-    logic [15:0] st0_dbg_rgb565_pipe [0:7];
+    logic [15:0] st0_dbg_rgb565_pipe [0:8];
+    logic signed [15:0] st0_char_sin_yaw, st0_char_cos_yaw;
 
     logic [7:0] dbg_r, dbg_g, dbg_b;
     logic [15:0] dbg_rgb565_in;
     logic [15:0] abs_nx, abs_ny, abs_nz;
     logic [5:0] dbg_s;
     logic [7:0] dbg_ramp;
+
+    // Continuous anim_phase / 8 divider: steps +1 every 8th anim_phase change,
+    // seam-free across the 255->0 wrap (anim_phase >> 3 is not wrap-continuous).
+    logic [7:0] anim_prev;
+    logic [2:0] slow_div_cnt;
+    logic [7:0] anim_slow8;
+
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            anim_prev    <= 8'd0;
+            slow_div_cnt <= 3'd0;
+            anim_slow8   <= 8'd0;
+        end else if (anim_phase != anim_prev) begin
+            anim_prev <= anim_phase;
+            if (slow_div_cnt == 3'd7) begin
+                slow_div_cnt <= 3'd0;
+                anim_slow8   <= anim_slow8 + 8'd1;
+            end else begin
+                slow_div_cnt <= slow_div_cnt + 3'd1;
+            end
+        end
+    end
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -145,10 +174,14 @@ module sphere_shader (
             st0_ray_dir_z  <= ray_dir_z;
             st0_dx         <= hit_x - char_x;
             st0_dz         <= hit_z - char_z;
+            st0_char_sin_yaw <= char_sin_yaw;
+            st0_char_cos_yaw <= char_cos_yaw;
             st0_rdx        <= abs(hit_x - land_x);
             st0_rdz        <= abs(hit_z - land_z);
             st0_in_shadow  <= in_shadow;
             st0_coral_var  <= hit_x[9] ^ hit_z[9];
+            st0_underwater <= in_underwater;
+            st0_water_depth <= water_depth;
         end
     end
 
@@ -190,6 +223,8 @@ module sphere_shader (
     logic signed [15:0] st1_along;
     logic signed [15:0] st1_across_s;
     logic signed [15:0] st1_r_dist;
+    logic               st1_underwater;
+    logic [7:0]         st1_water_depth;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -224,10 +259,12 @@ module sphere_shader (
             st1_wave_blend <= st0_wave_blend;
             st1_hit        <= st0_hit;
             st1_in_shadow  <= st0_in_shadow;
-            st1_along      <= 16'((32'(st0_dx) * 32'(char_sin_yaw) + 32'(st0_dz) * 32'(char_cos_yaw)) >>> 8);
-            st1_across_s   <= 16'((32'(st0_dx) * 32'(char_cos_yaw) - 32'(st0_dz) * 32'(char_sin_yaw)) >>> 8);
+            st1_along      <= 16'((32'(st0_dx) * 32'(st0_char_sin_yaw) + 32'(st0_dz) * 32'(st0_char_cos_yaw)) >>> 8);
+            st1_across_s   <= 16'((32'(st0_dx) * 32'(st0_char_cos_yaw) - 32'(st0_dz) * 32'(st0_char_sin_yaw)) >>> 8);
             st1_r_dist     <= (st0_rdx > st0_rdz) ? $signed(st0_rdx + (st0_rdz >> 1)) : $signed(st0_rdz + (st0_rdx >> 1));
             st1_coral_var <= st0_coral_var;
+            st1_underwater <= st0_underwater;
+            st1_water_depth <= st0_water_depth;
         end
     end
 
@@ -260,6 +297,8 @@ module sphere_shader (
     logic signed [15:0] st2_across;
     logic signed [15:0] st2_ring_err;
     logic               st2_in_shadow;
+    logic               st2_underwater;
+    logic [7:0]         st2_water_depth;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -298,6 +337,8 @@ module sphere_shader (
             st2_ring_err   <= $signed(abs(st1_r_dist - shockwave_r));
             st2_in_shadow  <= st1_in_shadow;
             st2_coral_var <= st1_coral_var;
+            st2_underwater <= st1_underwater;
+            st2_water_depth <= st1_water_depth;
         end
     end
 
@@ -324,25 +365,24 @@ module sphere_shader (
     logic               st3_spec_valid;
     logic               st3_hit;
     logic        [8:0]  st3_ao;
-    logic        [7:0]  st3_wake_a;
+    logic               st3_wake_valid;
+    logic signed [15:0] st3_neg_along;
+    logic signed [15:0] st3_edge_err;
     logic        [7:0]  st3_ring_a;
     logic               st3_in_shadow;
+    logic               st3_underwater;
+    logic [7:0]         st3_water_depth;
 
-    logic [7:0] wake_a_comb, ring_a_comb;
+    logic               wake_valid_comb;
+    logic signed [15:0] neg_along_comb, edge_err_comb;
+    logic [7:0] ring_a_comb;
     always_comb begin
-        logic signed [15:0] neg_along, half_w, edge_err;
-        logic [7:0] edge_a, len_a, r_fade, r_band;
-        wake_a_comb = 8'd0;
-        if (st2_along < 16'sh0000 && st2_along > -16'sh0200 && char_speed != 8'd0) begin
-            neg_along = -st2_along;
-            half_w    = 16'sh0018 + (neg_along >>> 2);
-            edge_err  = $signed(abs(st2_across - half_w));
-            if (edge_err < 16'sh0028) begin
-                edge_a      = clamp((16'sh0028 - edge_err) <<< 2, 0, 220);
-                len_a       = clamp((16'sh0200 - neg_along) >>> 1, 0, 255);
-                wake_a_comb = (edge_a < len_a) ? edge_a : len_a;
-            end
-        end
+        logic signed [15:0] half_w;
+        logic [7:0] r_fade, r_band;
+        wake_valid_comb = (st2_along < 16'sh0000 && st2_along > -16'sh0200 && char_speed != 8'd0);
+        neg_along_comb  = -st2_along;
+        half_w          = 16'sh0018 + (neg_along_comb >>> 2);
+        edge_err_comb   = $signed(abs(st2_across - half_w));
         ring_a_comb = 8'd0;
         if (shockwave_r != 16'sh0000 && st2_ring_err < 16'sh0028) begin
             r_fade      = (shockwave_r >= 16'sh0280) ? 8'd0 : clamp((16'sh0280 - shockwave_r) >>> 2, 0, 255);
@@ -365,7 +405,9 @@ module sphere_shader (
             st3_mat_id     <= 4'd0;
             st3_wave_blend <= 8'd0;
             st3_hit        <= 1'b0;
-            st3_wake_a     <= 8'd0;
+            st3_wake_valid <= 1'b0;
+            st3_neg_along  <= 16'sh0000;
+            st3_edge_err   <= 16'sh0000;
             st3_ring_a     <= 8'd0;
             st3_in_shadow  <= 1'b0;
         end else begin
@@ -382,7 +424,11 @@ module sphere_shader (
             st3_wave_blend <= st2_wave_blend;
             st3_hit        <= st2_hit;
             st3_in_shadow  <= st2_in_shadow;
-            st3_wake_a     <= wake_a_comb;
+            st3_underwater <= st2_underwater;
+            st3_water_depth <= st2_water_depth;
+            st3_wake_valid <= wake_valid_comb;
+            st3_neg_along  <= neg_along_comb;
+            st3_edge_err   <= edge_err_comb;
             st3_ring_a     <= ring_a_comb;
         end
     end
@@ -409,9 +455,20 @@ module sphere_shader (
     logic        [8:0]  st4_ao;
     logic        [7:0]  st4_vfx_a;
     logic               st4_in_shadow;
+    logic               st4_underwater;
+    logic [7:0]         st4_water_depth;
 
-    logic [7:0] wake_scaled;
-    assign wake_scaled = 8'((16'(st3_wake_a) * 16'(char_speed)) >> 8);
+    logic [7:0] wake_a_s4, wake_scaled;
+    always_comb begin
+        logic [7:0] edge_a, len_a;
+        wake_a_s4 = 8'd0;
+        if (st3_wake_valid && st3_edge_err < 16'sh0028) begin
+            edge_a    = clamp((16'sh0028 - st3_edge_err) <<< 2, 0, 220);
+            len_a     = clamp((16'sh0200 - st3_neg_along) >>> 1, 0, 255);
+            wake_a_s4 = (edge_a < len_a) ? edge_a : len_a;
+        end
+    end
+    assign wake_scaled = 8'((16'(wake_a_s4) * 16'(char_speed)) >> 8);
 
     // Q4.28
     assign s8_mult = 32'(st3_s4) * 32'(st3_s4);
@@ -448,6 +505,8 @@ module sphere_shader (
             st4_wave_blend <= st3_wave_blend;
             st4_hit        <= st3_hit;
             st4_in_shadow  <= st3_in_shadow;
+            st4_underwater <= st3_underwater;
+            st4_water_depth <= st3_water_depth;
             st4_vfx_a      <= (wake_scaled > st3_ring_a) ? wake_scaled : st3_ring_a;
             st4_coral_var  <= st3_coral_var;
         end
@@ -505,7 +564,7 @@ module sphere_shader (
 
         // Cloud alpha
         r_sky        = 8'((32'(st4_ray_dir_x) * 32'(st4_ray_dir_y)) >>> 7);
-        spiral_phase = {st4_ray_dir_x[6:0], 1'b0} + r_sky - {st4_ray_dir_y[6:0], 1'b0} + (anim_phase >> 1);
+        spiral_phase = {st4_ray_dir_x[6:0], 1'b0} + r_sky - {st4_ray_dir_y[6:0], 1'b0} + anim_slow8;
         s5a_cloud_a  = 8'd0;
         if (st4_ray_dir_y > 16'sh0028) begin
             stroke_v = triangle(spiral_phase);
@@ -522,15 +581,16 @@ module sphere_shader (
         az            = st4_ray_dir_x[8:1] ^ 8'h80;
         s5a_far_h     = 8'd10 + (triangle(az) >> 3) + (triangle(az + 8'd70) >> 4);
         s5a_near_h    = (st4_ray_dir_z > 0) ? (abs(st4_ray_dir_x - 16'sh0050) < 16'sh0007) && (st4_ray_dir_y < 16'sh0032) : 1'b0;
-        mist_off      = triangle(az + (anim_phase >> 2)) >> 4;
+        mist_off      = triangle(az + anim_slow8) >> 4;
         s5a_mist_halo = clamp((st4_ray_dir_y - $signed({8'd0, mist_off})) <<< 3, 0, 255);
 
         // Deep water color (Emerald-Jade translucent Sword of the Sea palette)
         fresnel_c  = 8'd255 - clamp(st4_nv, 0, 255);
+        fresnel_c  = clamp(fresnel_c + (fresnel_c >> 1), 0, 255);
         w_mix_c    = clamp((s5a_t_wave >> 1) + (s5a_t_wave >> 2) + (fresnel_c >> 2), 0, 255);
-        s5a_deep_r = lerp8(8'd14, 8'd45,  w_mix_c);
-        s5a_deep_g = lerp8(8'd130, 8'd215, w_mix_c);
-        s5a_deep_b = lerp8(8'd125, 8'd195, w_mix_c);
+        s5a_deep_r = lerp8(8'd6,  8'd38,  w_mix_c);
+        s5a_deep_g = lerp8(8'd72, 8'd220, w_mix_c);
+        s5a_deep_b = lerp8(8'd98, 8'd192, w_mix_c);
 
         s5a_sand_r = lerp8(8'd165, 8'd255, s5a_t_wave);
         s5a_sand_g = lerp8(8'd115, 8'd210, s5a_t_wave);
@@ -550,6 +610,8 @@ module sphere_shader (
     logic [8:0]  st5a_ao;
     logic signed [15:0] st5a_dot, st5a_ray_dir_y, st5a_ray_t;
     logic        st5a_in_shadow;
+    logic        st5a_underwater;
+    logic [7:0]  st5a_water_depth;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -604,6 +666,8 @@ module sphere_shader (
             st5a_ray_t      <= st4_ray_t;
             st5a_in_shadow  <= st4_in_shadow;
             st5a_coral_var <= st4_coral_var;
+            st5a_underwater <= st4_underwater;
+            st5a_water_depth <= st4_water_depth;
         end
     end
 
@@ -643,68 +707,112 @@ module sphere_shader (
                 b_base = lerp8(st5a_b_base, 8'd255, st5a_cloud_a);
             end
         end else begin
-            case (st5a_mat_id)
-                4'd1: begin // Water: translucent sunlit sand-gold shallows -> emerald-turquoise deep
-                    if (st5a_vfx_a != 8'd0) begin
-                        r_base = lerp8(st5a_deep_r, 8'd238, st5a_vfx_a);
-                        g_base = lerp8(st5a_deep_g, 8'd255, st5a_vfx_a);
-                        b_base = lerp8(st5a_deep_b, 8'd252, st5a_vfx_a);
-                    end else begin
-                        r_base = lerp8(8'd228, st5a_deep_r, st5a_wave_blend);
-                        g_base = lerp8(8'd206, st5a_deep_g, st5a_wave_blend);
-                        b_base = lerp8(8'd148, st5a_deep_b, st5a_wave_blend);
+            // Check if underwater - when st5_underwater is 1'b1, override material handling for specific materials
+            if (st5a_underwater == 1'b1) begin
+                // Keep normal hemisphere lighting, shadows, and AO for whatever underwater object was hit (seabed MAT_SAND, MAT_CORAL, MAT_FISH, MAT_MONUMENT)
+                case (st5a_mat_id)
+                    4'd1: begin // Water: translucent sunlit sand-gold shallows -> emerald-turquoise deep
+                        if (st5a_vfx_a != 8'd0) begin
+                            r_base = lerp8(st5a_deep_r, 8'd238, st5a_vfx_a);
+                            g_base = lerp8(st5a_deep_g, 8'd255, st5a_vfx_a);
+                            b_base = lerp8(st5a_deep_b, 8'd252, st5a_vfx_a);
+                        end else begin
+                            r_base = lerp8(8'd228, st5a_deep_r, st5a_wave_blend);
+                            g_base = lerp8(8'd206, st5a_deep_g, st5a_wave_blend);
+                            b_base = lerp8(8'd148, st5a_deep_b, st5a_wave_blend);
+                        end
                     end
-                end
-                4'd2: begin // Soft Shore Foam
-                    r_base = 8'd235;
-                    g_base = 8'd248;
-                    b_base = 8'd242;
-                end
-                4'd3: begin // Sand (Warm sunlit gold -> amber-terracotta shadow)
-                    r_base = lerp8(st5a_sand_r, 8'd255, st5a_vfx_a);
-                    g_base = lerp8(st5a_sand_g, 8'd232, st5a_vfx_a);
-                    b_base = lerp8(st5a_sand_b, 8'd178, st5a_vfx_a);
-                end
-                4'd4: begin // MAT_CHAR: Cloaked Surfer & Hover-Sword (Warm sunlit gold-cream -> deep indigo shadow)
-                    r_base = lerp8(8'd38, 8'd225, st5a_t_wave);
-                    g_base = lerp8(8'd48, 8'd198, st5a_t_wave);
-                    b_base = lerp8(8'd82, 8'd158, st5a_t_wave);
-                end
-                4'd5: begin
-                    r_base = lerp8(8'd118, 8'd232, st5a_t_wave);
-                    g_base = lerp8(8'd76,  8'd186, st5a_t_wave);
-                    b_base = lerp8(8'd58,  8'd134, st5a_t_wave);
-                end
-                4'd6: begin // MAT_CARVED_ROCK
-                    r_base = lerp8(8'd78,  8'd210, st5a_t_wave);
-                    g_base = lerp8(8'd34,  8'd112, st5a_t_wave);
-                    b_base = lerp8(8'd24,  8'd62,  st5a_t_wave);
-                end
-                4'd7: begin // MAT_CORAL
-                    r_base = 8'd58; // Deep reef plum-indigo
-                    g_base = 8'd28;
-                    b_base = 8'd76;
-                    if (st5a_coral_var == 1'b1) begin
-                        r_base = lerp8(r_base, 8'd215, st5a_t_wave); // Bioluminescent violet-pink
-                        g_base = lerp8(g_base, 8'd88, st5a_t_wave);
-                        b_base = lerp8(b_base, 8'd225, st5a_t_wave);
-                    end else begin
-                        r_base = lerp8(r_base, 8'd245, st5a_t_wave); // Coral-magenta
-                        g_base = lerp8(g_base, 8'd92, st5a_t_wave);
-                        b_base = lerp8(b_base, 8'd138, st5a_t_wave);
+                    4'd3: begin // Submerged seabed (Cool sunlit aqua-sand so it never turns muddy brown)
+                        r_base = lerp8(8'd42,  8'd118, st5a_t_wave);
+                        g_base = lerp8(8'd132, 8'd212, st5a_t_wave);
+                        b_base = lerp8(8'd128, 8'd194, st5a_t_wave);
                     end
-                end
-                4'd8: begin
-                    r_base = lerp8(8'd185, 8'd255, st5a_t_wave);
-                    g_base = lerp8(8'd85,  8'd215, st5a_t_wave);
-                    b_base = lerp8(8'd22,  8'd65,  st5a_t_wave);
-                end
-                default: begin
-                    r_base = 8'd0;
-                    g_base = 8'd0;
-                    b_base = 8'd0;
-                end
-            endcase
+                    4'd7: begin // MAT_CORAL
+                        r_base = 8'd58; // Deep reef plum-indigo
+                        g_base = 8'd28;
+                        b_base = 8'd76;
+                        if (st5a_coral_var == 1'b1) begin
+                            r_base = lerp8(r_base, 8'd215, st5a_t_wave); // Bioluminescent violet-pink
+                            g_base = lerp8(g_base, 8'd88, st5a_t_wave);
+                            b_base = lerp8(b_base, 8'd225, st5a_t_wave);
+                        end else begin
+                            r_base = lerp8(r_base, 8'd245, st5a_t_wave); // Coral-magenta
+                            g_base = lerp8(g_base, 8'd92, st5a_t_wave);
+                            b_base = lerp8(b_base, 8'd138, st5a_t_wave);
+                        end
+                    end
+                    default: begin
+                        // For other underwater materials (MAT_FISH, MAT_MONUMENT), keep original lighting
+                        r_base = st5a_r_base;
+                        g_base = st5a_g_base;
+                        b_base = st5a_b_base;
+                    end
+                endcase
+            end else begin
+                // Original material handling when not underwater
+                case (st5a_mat_id)
+                    4'd1: begin // Water: translucent sunlit sand-gold shallows -> emerald-turquoise deep
+                        if (st5a_vfx_a != 8'd0) begin
+                            r_base = lerp8(st5a_deep_r, 8'd238, st5a_vfx_a);
+                            g_base = lerp8(st5a_deep_g, 8'd255, st5a_vfx_a);
+                            b_base = lerp8(st5a_deep_b, 8'd252, st5a_vfx_a);
+                        end else begin
+                            r_base = lerp8(8'd228, st5a_deep_r, st5a_wave_blend);
+                            g_base = lerp8(8'd206, st5a_deep_g, st5a_wave_blend);
+                            b_base = lerp8(8'd148, st5a_deep_b, st5a_wave_blend);
+                        end
+                    end
+                    4'd2: begin // Soft Shore Foam
+                        r_base = 8'd235;
+                        g_base = 8'd248;
+                        b_base = 8'd242;
+                    end
+                    4'd3: begin // Sand (Warm sunlit gold -> amber-terracotta shadow)
+                        r_base = lerp8(st5a_sand_r, 8'd255, st5a_vfx_a);
+                        g_base = lerp8(st5a_sand_g, 8'd232, st5a_vfx_a);
+                        b_base = lerp8(st5a_sand_b, 8'd178, st5a_vfx_a);
+                    end
+                    4'd4: begin // MAT_CHAR: Cloaked Surfer & Hover-Sword (Warm sunlit gold-cream -> deep indigo shadow)
+                        r_base = lerp8(8'd38, 8'd225, st5a_t_wave);
+                        g_base = lerp8(8'd48, 8'd198, st5a_t_wave);
+                        b_base = lerp8(8'd82, 8'd158, st5a_t_wave);
+                    end
+                    4'd5: begin
+                        r_base = lerp8(8'd118, 8'd232, st5a_t_wave);
+                        g_base = lerp8(8'd76,  8'd186, st5a_t_wave);
+                        b_base = lerp8(8'd58,  8'd134, st5a_t_wave);
+                    end
+                    4'd6: begin // MAT_CARVED_ROCK
+                        r_base = lerp8(8'd78,  8'd210, st5a_t_wave);
+                        g_base = lerp8(8'd34,  8'd112, st5a_t_wave);
+                        b_base = lerp8(8'd24,  8'd62,  st5a_t_wave);
+                    end
+                    4'd7: begin // MAT_CORAL
+                        r_base = 8'd58; // Deep reef plum-indigo
+                        g_base = 8'd28;
+                        b_base = 8'd76;
+                        if (st5a_coral_var == 1'b1) begin
+                            r_base = lerp8(r_base, 8'd215, st5a_t_wave); // Bioluminescent violet-pink
+                            g_base = lerp8(g_base, 8'd88, st5a_t_wave);
+                            b_base = lerp8(b_base, 8'd225, st5a_t_wave);
+                        end else begin
+                            r_base = lerp8(r_base, 8'd245, st5a_t_wave); // Coral-magenta
+                            g_base = lerp8(g_base, 8'd92, st5a_t_wave);
+                            b_base = lerp8(b_base, 8'd138, st5a_t_wave);
+                        end
+                    end
+                    4'd8: begin
+                        r_base = lerp8(8'd185, 8'd255, st5a_t_wave);
+                        g_base = lerp8(8'd85,  8'd215, st5a_t_wave);
+                        b_base = lerp8(8'd22,  8'd65,  st5a_t_wave);
+                    end
+                    default: begin
+                        r_base = 8'd0;
+                        g_base = 8'd0;
+                        b_base = 8'd0;
+                    end
+                endcase
+            end
         end
     end
 
@@ -716,6 +824,10 @@ module sphere_shader (
     logic [8:0] st5_ao;
     logic signed [15:0] st5_ray_t;
     logic       st5_in_shadow;
+    logic       st5_underwater;
+    logic [3:0] st5_mat_id;
+    logic [7:0] st5_water_depth;
+    logic signed [15:0] st5_ray_dir_y;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -727,15 +839,23 @@ module sphere_shader (
             st5_hit      <= 1'b0;
             st5_ray_t    <= 16'sh0000;
             st5_in_shadow  <= 1'b0;
+            st5_underwater <= 1'b0;
+            st5_mat_id     <= 4'd0;
+            st5_water_depth <= 8'd0;
+            st5_ray_dir_y   <= 16'sh0000;
         end else begin
             st5_r_base   <= r_base;
             st5_g_base   <= g_base;
             st5_b_base   <= b_base;
-            st5_specular <= st5a_in_shadow ? 8'd0 : ((st5a_mat_id == 4'd7) ? (st5a_specular >> 2) : st5a_specular);
+            st5_specular <= st5a_in_shadow ? 8'd0 : ((st5a_mat_id == 4'd1) ? st5a_specular : ((st5a_mat_id == 4'd7) ? (st5a_specular >> 2) : st5a_specular));
             st5_ao       <= (st5a_mat_id == 4'd1 || st5a_mat_id == 4'd2) ? 9'd255 : st5a_ao;
             st5_hit      <= st5a_hit;
             st5_ray_t    <= st5a_ray_t;
             st5_in_shadow  <= st5a_in_shadow;
+            st5_underwater <= st5a_underwater;
+            st5_mat_id     <= st5a_mat_id;
+            st5_water_depth <= st5a_water_depth;
+            st5_ray_dir_y   <= st5a_ray_dir_y;
         end
     end
 
@@ -751,6 +871,23 @@ module sphere_shader (
     logic [7:0] diffuse;
 
     // Stage 6A (Combinational): AO Modulation + Specular Add & Clamp + Fog Factor
+    logic signed [7:0] wgx_pipe [0:7], wgz_pipe [0:7];
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            for (int i = 0; i < 8; i++) begin
+                wgx_pipe[i] <= 8'sd0;
+                wgz_pipe[i] <= 8'sd0;
+            end
+        end else begin
+            wgx_pipe[0] <= water_gx;
+            wgz_pipe[0] <= water_gz;
+            for (int i = 1; i < 8; i++) begin
+                wgx_pipe[i] <= wgx_pipe[i-1];
+                wgz_pipe[i] <= wgz_pipe[i-1];
+            end
+        end
+    end
+
     always_comb begin
         fog = (st5_ray_t <= FOG_START) ? 8'd0 : (st5_ray_t >= FOG_END) ? 8'd255 : $unsigned(8'((st5_ray_t - FOG_START) >>> 4));
 
@@ -763,7 +900,66 @@ module sphere_shader (
         blue  = (b_sum > 9'd255) ? 8'd255 : b_sum[7:0];
     end
 
-    // Stage 6B: Register AO-lit RGB + Fog Factor before Stage 7 Fog Lerp
+    logic       st6a_hit, st6a_underwater, st6a_in_shadow;
+    logic [7:0] st6a_red, st6a_green, st6a_blue, st6a_fog, st6a_water_depth;
+    logic [3:0] st6a_mat_id;
+    logic signed [15:0] st6a_ray_dir_y;
+
+    always_ff @(posedge clk or posedge reset) begin
+        if (reset) begin
+            st6a_hit         <= 1'b0;
+            st6a_red         <= 8'd0;
+            st6a_green       <= 8'd0;
+            st6a_blue        <= 8'd0;
+            st6a_fog         <= 8'd0;
+            st6a_underwater  <= 1'b0;
+            st6a_mat_id      <= 4'd0;
+            st6a_water_depth <= 8'd0;
+            st6a_ray_dir_y   <= 16'sh0000;
+            st6a_in_shadow   <= 1'b0;
+        end else begin
+            st6a_hit         <= st5_hit;
+            st6a_red         <= (st5_hit == 1'b0) ? st5_r_base : red;
+            st6a_green       <= (st5_hit == 1'b0) ? st5_g_base : green;
+            st6a_blue        <= (st5_hit == 1'b0) ? st5_b_base : blue;
+            st6a_fog         <= fog;
+            st6a_underwater  <= st5_underwater;
+            st6a_mat_id      <= st5_mat_id;
+            st6a_water_depth <= st5_water_depth;
+            st6a_ray_dir_y   <= st5_ray_dir_y;
+            st6a_in_shadow   <= st5_in_shadow;
+        end
+    end
+
+    logic [7:0] red_6b, green_6b, blue_6b;
+    always_comb begin
+        logic [7:0] grazing_fresnel;
+        logic [7:0] uw_alpha;
+        logic [7:0] underwater_r, underwater_g, underwater_b;
+        logic signed [15:0] surf_slope, surf_sheen, surf_glint;
+
+        red_6b   = st6a_red;
+        green_6b = st6a_green;
+        blue_6b  = st6a_blue;
+
+        if (st6a_hit && st6a_underwater) begin
+            grazing_fresnel = 8'd255 - clamp($signed(abs(st6a_ray_dir_y)), 0, 255);
+            uw_alpha = clamp(16'sd64 + 16'(st6a_water_depth >> 1) + 16'(grazing_fresnel >> 2), 0, 235);
+
+            underwater_r = lerp8(st6a_red,   8'd10,  uw_alpha);
+            underwater_g = lerp8(st6a_green, 8'd132, uw_alpha);
+            underwater_b = lerp8(st6a_blue,  8'd102, uw_alpha);
+
+            surf_slope = (st6a_mat_id == 4'd3) ? ($signed({{8{wgx_pipe[7][7]}}, wgx_pipe[7]}) + $signed({{8{wgz_pipe[7][7]}}, wgz_pipe[7]})) : 16'sd0;
+            surf_sheen = (surf_slope > 16'sd0) ? surf_slope : 16'sd0;
+            surf_glint = (surf_slope > 16'sd64) ? ((surf_slope - 16'sd64) <<< 1) : 16'sd0;
+            red_6b   = clamp($signed({8'd0, underwater_r}) + (surf_sheen >>> 3) + surf_glint, 0, 255);
+            green_6b = clamp($signed({8'd0, underwater_g}) + (surf_sheen >>> 2) + surf_glint, 0, 255);
+            blue_6b  = clamp($signed({8'd0, underwater_b}) + (surf_sheen >>> 3) + surf_glint, 0, 255);
+        end
+    end
+
+    // Stage 6B: Register AO-lit + Underwater-blended RGB + Fog Factor before Stage 7 Fog Lerp
     logic       st6_hit;
     logic [7:0] st6_red, st6_green, st6_blue, st6_fog;
     logic       st6_in_shadow;
@@ -777,12 +973,12 @@ module sphere_shader (
             st6_fog   <= 8'd0;
             st6_in_shadow  <= 1'b0;
         end else begin
-            st6_hit   <= st5_hit;
-            st6_red   <= (st5_hit == 1'b0) ? st5_r_base : red;
-            st6_green <= (st5_hit == 1'b0) ? st5_g_base : green;
-            st6_blue  <= (st5_hit == 1'b0) ? st5_b_base : blue;
-            st6_fog   <= fog;
-            st6_in_shadow  <= st5_in_shadow;
+            st6_hit   <= st6a_hit;
+            st6_red   <= red_6b;
+            st6_green <= green_6b;
+            st6_blue  <= blue_6b;
+            st6_fog   <= st6a_fog;
+            st6_in_shadow  <= st6a_in_shadow;
         end
     end
 
@@ -854,20 +1050,19 @@ module sphere_shader (
         dbg_rgb565_in = {dbg_r[7:3], dbg_g[7:2], dbg_b[7:3]};
         
         if (debug_view_mode != 2'd0)
-            shaded_output = st0_dbg_rgb565_pipe[7];
+            shaded_output = st0_dbg_rgb565_pipe[8];
         else
             shaded_output = {r_final[7:3], g_final[7:2], b_final[7:3]};
     end
 
-    // 8-Stage Shift Register for Debug Pipeline
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            for (int i = 0; i < 8; i = i + 1) begin
+            for (int i = 0; i < 9; i = i + 1) begin
                 st0_dbg_rgb565_pipe[i] <= 16'd0;
             end
         end else begin
             st0_dbg_rgb565_pipe[0] <= dbg_rgb565_in;
-            for (int i = 1; i < 8; i = i + 1) begin
+            for (int i = 1; i < 9; i = i + 1) begin
                 st0_dbg_rgb565_pipe[i] <= st0_dbg_rgb565_pipe[i-1];
             end
         end
