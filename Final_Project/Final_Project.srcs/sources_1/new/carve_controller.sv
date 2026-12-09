@@ -85,7 +85,8 @@ module carve_controller(
     output logic        [1:0]  surface_mode,
     output logic        [1:0]  tool_shape,
     output logic        [7:0]  anim_phase,
-    output logic [1:0] debug_view_mode
+    output logic [1:0] debug_view_mode,
+    output logic        boost_fov
 );
 
     logic signed [15:0] step_size = 16'sh0010;
@@ -170,6 +171,65 @@ module carve_controller(
     logic anim_en;
     logic [8:0] anim_cnt;
     assign anim_phase = anim_cnt[8:1];
+
+    // Trochoidal Swell Configuration (Q8.8) — must match sdf_scene.sv
+    localparam logic [7:0] TROCH_K_DUNE1  = 8'd48;
+    localparam logic [7:0] TROCH_K_DUNE2  = 8'd32;
+    localparam logic [7:0] TROCH_K_SWELL1 = 8'd56;
+    localparam logic [7:0] TROCH_K_SWELL2 = 8'd40;
+    localparam logic signed [15:0] SIM_WATER_RADIUS = 16'sh0400;
+
+    function automatic logic signed [15:0] troch(input logic signed [15:0] s, input logic signed [15:0] c, input logic [7:0] K);
+        logic signed [31:0] t;
+        t = (((32'(s) * 32'(c)) >>> 13) * 32'($signed(K))) >>> 2;
+        troch = 16'(32'(s) + t);
+    endfunction
+
+    logic [7:0] theta1, theta_d2, theta2, theta3;
+    logic signed [15:0] sin1, cos1, sin_d2, cos_d2, sin2, cos2, sin3, cos3;
+    logic signed [15:0] acx_sim, acz_sim, world_r_sim, depth_sim, s1_sim, sd2_sim, s2t_sim, s3t_sim, wave_h_sim, ground_y_sim;
+    logic signed [15:0] gx_sim, gz_sim, slope_mag_sim, target_y_sim, drop_lim_sim;
+    logic signed [16:0] swell_sum_sim;
+    logic [7:0] wave_blend_sim;
+    logic wall_ride_next;
+
+    logic signed [15:0] char_vy_sim;
+    logic grounded_sim;
+    logic prev_wall_ride;
+    logic wall_ride;
+    logic [7:0] nitro_meter;
+    logic nitro_active;
+    assign nitro_active = triangle_button && (nitro_meter != 8'd0);
+
+    always_comb begin
+        acx_sim = (char_x < 16'sd0) ? (-char_x) : char_x;
+        acz_sim = (char_z < 16'sd0) ? (-char_z) : char_z;
+        world_r_sim = (acx_sim > acz_sim) ? (acx_sim + (acz_sim >>> 1)) : (acz_sim + (acx_sim >>> 1));
+        depth_sim = SIM_WATER_RADIUS - world_r_sim;
+        if (depth_sim <= 16'sd0)
+            wave_blend_sim = 8'd0;
+        else if (depth_sim >= 16'sh0200)
+            wave_blend_sim = 8'd255;
+        else
+            wave_blend_sim = depth_sim[8:1];
+        theta1 = char_x[10:3] + char_z[11:4];
+        theta_d2 = char_z[11:4] - char_x[10:3];
+        theta2 = char_z[9:2] - char_x[10:3] - anim_phase;
+        theta3 = char_x[9:2] + char_z[10:3] + {anim_phase[6:0], 1'b0};
+        s1_sim = troch(sin1, cos1, TROCH_K_DUNE1);
+        sd2_sim = troch(sin_d2, cos_d2, TROCH_K_DUNE2);
+        s2t_sim = troch(sin2, cos2, TROCH_K_SWELL1);
+        s3t_sim = troch(sin3, cos3, TROCH_K_SWELL2);
+        swell_sum_sim = s2t_sim + ((s2t_sim > 16'sd0) ? (s2t_sim >>> 2) : 16'sd0) + (s3t_sim >>> 1);
+        wave_h_sim = 16'((32'(swell_sum_sim) * 32'($signed({8'd0, wave_blend_sim}))) >>> 10);
+        ground_y_sim = 16'(-32'sd256 + 32'(s1_sim >>> 1) + 32'(sd2_sim >>> 2) + 32'(wave_h_sim));
+        gx_sim = (cos1 >>> 2) - (cos_d2 >>> 3);
+        gz_sim = (cos1 >>> 3) + (cos_d2 >>> 3);
+        slope_mag_sim = ((gx_sim < 16'sd0) ? (-gx_sim) : gx_sim) + ((gz_sim < 16'sd0) ? (-gz_sim) : gz_sim);
+        target_y_sim = ground_y_sim + 16'sd56;
+        wall_ride_next = grounded_sim && (slope_mag_sim > 16'sd64) && (char_speed > 8'd32);
+        drop_lim_sim = wall_ride_next ? 16'sh00A0 : 16'sh0030;
+    end
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -288,6 +348,12 @@ module carve_controller(
             char_z <= 16'sh0000;
             char_yaw <= 8'h00;
             char_speed <= 8'd0;
+            char_vy_sim <= 16'sh0000;
+            grounded_sim <= 1'b0;
+            prev_wall_ride <= 1'b0;
+            wall_ride <= 1'b0;
+            nitro_meter <= 8'd255;
+            boost_fov <= 1'b0;
             land_x <= 16'sh0000;
             land_z <= 16'sh0000;
             shockwave_r <= 16'sh0000;
@@ -425,9 +491,17 @@ module carve_controller(
                     end else if (control_mode == 2'b10) begin
                         char_x <= char_x + r_move_dx;
                         char_z <= char_z + r_move_dz;
+                        if (nitro_active) begin
+                            nitro_meter <= (nitro_meter >= 8'd3) ? (nitro_meter - 8'd3) : 8'd0;
+                        end else begin
+                            nitro_meter <= (nitro_meter <= 8'd254) ? (nitro_meter + 8'd1) : 8'd255;
+                        end
                         if (r_delta_x != 16'sh0000 || r_delta_y != 16'sh0000) begin
                             char_yaw <= cam_yaw + $unsigned(r_delta_x[7:0] <<< 2);
-                            char_speed <= (char_speed <= 8'd223) ? (char_speed + 8'd32) : 8'd255;
+                            if (nitro_active)
+                                char_speed <= (char_speed >= 8'd207) ? 8'd255 : (char_speed + 8'd48);
+                            else
+                                char_speed <= (char_speed <= 8'd223) ? (char_speed + 8'd32) : 8'd255;
                         end else begin
                             char_speed <= (char_speed >= 8'd16) ? (char_speed - 8'd16) : 8'd0;
                         end
@@ -452,7 +526,31 @@ module carve_controller(
                         // Right Stick: orbit chase camera
                         cam_yaw <= cam_yaw + $unsigned(r_delta2_x[7:0]);
                         cam_pitch <= cam_pitch - $unsigned(r_delta2_y[7:0]);
+                        if (grounded_sim) begin
+                            if (prev_wall_ride && !wall_ride_next && char_y > target_y_sim + 16'sh0010) begin
+                                grounded_sim <= 1'b0;
+                                char_vy_sim <= 16'sh0060 + 16'(char_speed >>> 2);
+                            end else if (char_y - target_y_sim > drop_lim_sim) begin
+                                grounded_sim <= 1'b0;
+                                char_vy_sim <= 16'sh0000;
+                            end else begin
+                                char_y <= target_y_sim;
+                                char_vy_sim <= 16'sh0000;
+                            end
+                        end else begin
+                            char_vy_sim <= char_vy_sim - 16'sd3;
+                            char_y <= char_y + (char_vy_sim >>> 4);
+                            if (char_y <= target_y_sim) begin
+                                char_y <= target_y_sim;
+                                grounded_sim <= 1'b1;
+                                char_vy_sim <= 16'sh0000;
+                            end
+                        end
+                        wall_ride <= wall_ride_next;
+                        prev_wall_ride <= wall_ride;
                     end
+
+                    boost_fov <= (control_mode == 2'b10) && nitro_active;
 
                     if (shockwave_r != 16'sh0000) begin
                         if (shockwave_r >= 16'sh0280)
@@ -554,6 +652,30 @@ module carve_controller(
         .theta(char_yaw),
         .sin_out(sin_char_yaw),
         .cos_out(cos_char_yaw)
+    );
+
+    lut_sincos sincos_troch1 (
+        .theta(theta1),
+        .sin_out(sin1),
+        .cos_out(cos1)
+    );
+
+    lut_sincos sincos_troch2 (
+        .theta(theta_d2),
+        .sin_out(sin_d2),
+        .cos_out(cos_d2)
+    );
+
+    lut_sincos sincos_troch3 (
+        .theta(theta2),
+        .sin_out(sin2),
+        .cos_out(cos2)
+    );
+
+    lut_sincos sincos_troch4 (
+        .theta(theta3),
+        .sin_out(sin3),
+        .cos_out(cos3)
     );
 
 endmodule

@@ -4,6 +4,7 @@ module phys_regfile (
     input logic [4:0] phys_ctrl,
     input logic [31:0] phys_data,
     output logic phys_override_en,
+    output logic boost_fov,
     output logic signed [15:0] char_x, char_y, char_z,
     output logic [7:0] char_yaw, char_speed,
     output logic signed [15:0] origin_x, origin_y, origin_z,
@@ -28,6 +29,8 @@ module phys_regfile (
 
 logic strobe_d1, strobe_d2;
 wire strobe = strobe_d1 ^ strobe_d2;
+
+assign boost_fov = flags[1];
 
 always_ff @(posedge clk) begin
     if (rst) begin

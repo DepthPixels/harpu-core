@@ -18,6 +18,7 @@ module raymarch_core (
     input  logic signed [15:0] char_sin_yaw,
     input  logic signed [15:0] char_cos_yaw,
     input  logic        [7:0]  char_speed,
+    input  logic               boost_fov = 1'b0,
     input  logic signed [15:0] land_x,
     input  logic signed [15:0] land_z,
     input  logic signed [15:0] shockwave_r,
@@ -255,7 +256,7 @@ module raymarch_core (
         .cam_pitch_frac(cam_pitch_frac),
         .cam_roll_frac(cam_roll_frac),
         .cam_yaw_frac(cam_yaw_frac),
-        .fpv_boost(1'b0),
+        .fpv_boost(boost_fov),
         .ray_valid(ray_valid)
     );
 

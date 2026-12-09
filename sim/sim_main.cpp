@@ -369,6 +369,81 @@ static int run_headless_suite(const std::string& out_dir) {
     c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
     capture("06_torus_large_deep", c);
 
+    // Surf physics settle: reset to origin (Circle = bit 22), let the surfer
+    // fall from -0.5 onto the trochoidal wave surface, then capture the chase view
+    strobe ^= 1;
+    step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, (1u << 22), strobe));
+    for (int f = 0; f < 20; ++f) {
+        strobe ^= 1;
+        step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, 0, strobe));
+    }
+    c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    capture("surf_settle", c);
+
+    // Scenario nitro_fov: forward stick (ly=0) + Triangle (btn bit 23) held ~40 frames.
+    // First 20 frames are forward-only, giving a same-position non-nitro FOV reference.
+    for (int f = 0; f < 20; ++f) {
+        strobe ^= 1;
+        c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 0, 128, 128, 0, 0, strobe));
+    }
+    capture("nitro_fov_base", c);
+    for (int f = 0; f < 20; ++f) {
+        strobe ^= 1;
+        c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 0, 128, 128, 0, 0x800000u, strobe));
+    }
+    capture("nitro_fov", c);
+
+    // Scenario surf_run: forward stick only for 120 frames, captures at 40/80/120
+    strobe ^= 1;
+    step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, (1u << 22), strobe));
+    step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    for (int f = 1; f <= 120; ++f) {
+        strobe ^= 1;
+        c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 0, 128, 128, 0, 0, strobe));
+        if (f == 40 || f == 80 || f == 120) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "surf_run_%03d", f);
+            capture(buf, c);
+        }
+    }
+
+    // Scenario wall_run: high-speed dune-flank sweep exercising the surf-mode
+    // wall-ride magnetism + lip snap-off path (slope_mag>64 && char_speed>32 ->
+    // drop limit 48->160; slope exit with ground drop >16/tick -> upward kick
+    // 96 + speed>>>2). Pattern: 4 cycles of [45 frames full forward + 25 frames
+    // hard turn, alternating lx=255/0 with forward held]. The stick is never
+    // neutral, so char_speed ramps +32/tick and stays >32 while the surfer
+    // traverses trochoidal dune flanks. Captures at frames 45/90/135/180/225/270.
+    strobe ^= 1;
+    step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, (1u << 22), strobe));
+    for (int f = 0; f < 15; ++f) {
+        strobe ^= 1;
+        step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    }
+    for (int cyc = 0; cyc < 4; ++cyc) {
+        for (int f = 1; f <= 45; ++f) {
+            strobe ^= 1;
+            c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 0, 128, 128, 0, 0, strobe));
+            int pf = cyc * 70 + f;
+            if (pf == 45 || pf == 90 || pf == 135 || pf == 180 || pf == 225 || pf == 270) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "wall_run_%03d", pf);
+                capture(buf, c);
+            }
+        }
+        uint8_t turn_lx = (cyc & 1) ? 0 : 255;
+        for (int f = 1; f <= 25; ++f) {
+            strobe ^= 1;
+            c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(turn_lx, 0, 128, 128, 0, 0, strobe));
+            int pf = cyc * 70 + 45 + f;
+            if (pf == 90 || pf == 135 || pf == 180 || pf == 225 || pf == 270) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "wall_run_%03d", pf);
+                capture(buf, c);
+            }
+        }
+    }
+
     delete top;
     return 0;
 }

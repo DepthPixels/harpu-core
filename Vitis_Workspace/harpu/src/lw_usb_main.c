@@ -31,6 +31,16 @@ static int16_t lut_sin(uint8_t a) {
 }
 static int16_t lut_cos(uint8_t a) { return lut_sin((uint8_t)(a + 64)); }
 
+// Trochoidal Swell Configuration (Q8.8) — must match sdf_scene.sv
+#define TROCH_K_DUNE1 48
+#define TROCH_K_DUNE2 32
+#define TROCH_K_SWELL1 56
+#define TROCH_K_SWELL2 40
+
+static int16_t troch(int16_t s, int16_t c, int k) {
+    return (int16_t)(s + ((((int32_t)s * c) >> 13) * k) >> 2);
+}
+
 static XGpio Gpio_hex;
 static XGpio prim_data_gpio;
 static XGpio prim_ctrl_gpio;
@@ -126,10 +136,18 @@ static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t w
     int16_t s2  = lut_sin(theta2);
     int16_t sd2 = lut_sin(theta_d2);
     int16_t s3 = lut_sin(theta3);
-    int16_t swell_sum = s2 + ((s2 > 0) ? (s2 >> 2) : 0) + (s3 >> 1);
-    int16_t wave_h = (int16_t)(((int32_t)swell_sum * (int32_t)wave_blend) >> 10);
+    int16_t c1 = lut_cos(theta1);
+    int16_t cd2 = lut_cos(theta_d2);
+    int16_t c2 = lut_cos(theta2);
+    int16_t c3 = lut_cos(theta3);
 
-    int16_t ground_y = -256 + (s1 >> 1) + (sd2 >> 2) + wave_h;
+    int16_t d1 = troch(s1, c1, TROCH_K_DUNE1);
+    int16_t d2 = troch(sd2, cd2, TROCH_K_DUNE2);
+    int16_t s2t = troch(s2, c2, TROCH_K_SWELL1);
+    int16_t s3t = troch(s3, c3, TROCH_K_SWELL2);
+    int16_t swell_sum = s2t + ((s2t > 0) ? (s2t >> 2) : 0) + (s3t >> 1);
+    int16_t wave_h = (int16_t)(((int32_t)swell_sum * (int32_t)wave_blend) >> 10);
+    int16_t ground_y = -256 + (d1 >> 1) + (d2 >> 2) + wave_h;
 
     if (out_gx) {
         *out_gx = (lut_cos(theta1) >> 2) - (lut_cos(theta_d2) >> 3);
@@ -387,7 +405,12 @@ int main() {
 				s16 left_stick_y = (s16)(gamepadbuf.buf[2] - 0x80);
 				
 				u8 in_water = ((abs((int16_t)char_x) < water_radius) && (abs((int16_t)char_z) < water_radius)) ? 1 : 0;
-				s16 max_spd = in_water ? 210 : 160;
+				u8 tri_btn = (gamepadbuf.buf[8] & 0x80) ? 1 : 0;   // Triangle = nitro
+				static u8 nitro_meter = 255;
+				u8 nitro_active = (tri_btn && nitro_meter > 0) ? 1 : 0;
+				if (nitro_active) { nitro_meter = (nitro_meter >= 3) ? (nitro_meter - 3) : 0; }
+				else { if (nitro_meter < 255) nitro_meter += 1; }
+				s16 max_spd = (in_water ? 210 : 160) + (nitro_active ? 96 : 0);
 
 				u8 turning = (left_stick_x > 20 || left_stick_x < -20) ? 1 : 0;
 				u8 carve_boost = 0;
@@ -477,6 +500,9 @@ int main() {
 				}
 
 				s16 fwd_slope = (s16)(((s32)gx * lut_sin((uint8_t)char_yaw) + (s32)gz * lut_cos((uint8_t)char_yaw)) >> 8);
+				s16 slope_mag = (s16)(abs((int)gx) + abs((int)gz));
+				static u8 prev_wall_ride = 0;
+				u8 wall_ride = (grounded && slope_mag > 64 && char_speed > 32) ? 1 : 0;
 				static u8 big_jump = 0;
 
 				if (grounded) {
@@ -492,7 +518,9 @@ int main() {
 							big_jump = 0;
 						}
 						air_ticks = 0;
-					} else if (char_y - target_y > 48) {
+					} else if (prev_wall_ride && !wall_ride && char_y > target_y + 16) {
+						grounded = 0; char_vy_fp = 96 + (char_speed >> 2); big_jump = 0; air_ticks = 0;
+					} else if (char_y - target_y > (wall_ride ? 160 : 48)) {
 						// Drop off sharp edge naturally without jumping upward
 						grounded = 0;
 						char_vy_fp = 0;
@@ -523,6 +551,8 @@ int main() {
 					}
 				}
 				prev_cross = cross;
+				prev_wall_ride = wall_ride;
+				flags = (u32)wall_ride | ((u32)nitro_active << 1);
 
 				// Blocking sandstone obelisk AABB collision (x=0, z=0x0680=1664, hx=384, hz=128)
 				if (abs((int16_t)char_x) < 416 && abs((int16_t)(char_z - 1664)) < 160 && char_y < 320) {

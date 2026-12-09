@@ -930,6 +930,18 @@ module sdf_scene(
 
     // Heightfield for dunes/ocean
 
+    // Trochoidal Swell Configuration (Q8.8)
+    localparam logic [7:0] TROCH_K_DUNE1  = 8'd48;
+    localparam logic [7:0] TROCH_K_DUNE2  = 8'd32;
+    localparam logic [7:0] TROCH_K_SWELL1 = 8'd56;
+    localparam logic [7:0] TROCH_K_SWELL2 = 8'd40;
+
+    function automatic logic signed [15:0] troch(input logic signed [15:0] s, input logic signed [15:0] c, input logic [7:0] K);
+        logic signed [31:0] t;
+        t = (((32'(s) * 32'(c)) >>> 13) * 32'($signed(K))) >>> 2;
+        troch = 16'(32'(s) + t);
+    endfunction
+
     logic [7:0] r_theta1_base, r_theta2_base, r_theta_d2_base, r_theta_rip_base, r_theta_rip2_base, r_theta3_base, r_theta3;
     logic [7:0] r_theta1, r_theta2, r_theta_d2, r_theta_rip, r_theta_rip2;
     logic signed [15:0] sin1, cos1, sin2, cos2, sin1_comb, cos1_comb, sin2_comb, cos2_comb;
@@ -1096,7 +1108,7 @@ module sdf_scene(
             // Cycle 3A -> 3B timing cut registers (splits DSP48E1 wave_h from height/dy_g/sat)
             r_wave_h        <= wave_h;
             r_caust_h       <= caust_h;
-            r_height_base   <= ground_y0 + (sin1 >>> 1) + (sin_d2 >>> 2) + (g_sum >>> 3);
+            r_height_base   <= ground_y0 + (troch(sin1, cos1, TROCH_K_DUNE1) >>> 1) + (troch(sin_d2, cos_d2, TROCH_K_DUNE2) >>> 2) + (g_sum >>> 3);
             r_height_seabed <= height_seabed;
             r_pos_y_c3      <= pos_y[2];
             r_uw_c3         <= underwater_pass_pipe[2];
@@ -1120,9 +1132,12 @@ module sdf_scene(
 
     always_comb begin
         logic signed [16:0] swell_sum;
+        logic signed [15:0] s2t, s3t;
         logic [7:0] c1_p, c2_p, c1_t, c2_t;
         logic signed [15:0] height_c3b, dy_g, dy_g_sat, caust_cell;
-        swell_sum = sin2 + ((sin2 > 16'sh0000) ? (sin2 >>> 2) : 16'sh0000) + (sin3 >>> 1);
+        s2t = troch(sin2, cos2, TROCH_K_SWELL1);
+        s3t = troch(sin3, cos3, TROCH_K_SWELL2);
+        swell_sum = s2t + ((s2t > 16'sh0000) ? (s2t >>> 2) : 16'sh0000) + (s3t >>> 1);
         wave_h   = 16'((32'(swell_sum) * 32'($signed({8'd0, wave_blend_pipe[1]}))) >>> 10);
         cos2_s   = 16'((32'(cos2) * 32'($signed({8'd0, wave_blend_pipe[1]}))) >>> 8);
         cos3_s   = 16'((32'(cos3) * 32'($signed({8'd0, wave_blend_pipe[1]}))) >>> 8);
@@ -1141,7 +1156,7 @@ module sdf_scene(
         caust_gx   = 16'sh0000;
         caust_gz   = 16'sh0000;
 
-        height        = ground_y0 + (sin1 >>> 1) + (sin_d2 >>> 2) + (g_sum >>> 3) + wave_h;
+        height        = ground_y0 + (troch(sin1, cos1, TROCH_K_DUNE1) >>> 1) + (troch(sin_d2, cos_d2, TROCH_K_DUNE2) >>> 2) + (g_sum >>> 3) + wave_h;
         height_seabed = ground_y0 + (sin1 >>> 1) + (sin_d2 >>> 2) - 16'sh00C0;
         if (wave_blend_pipe[1] != 8'd0 && !underwater_pass_pipe[2]) begin
             grad_x = caust_cell - (cos2_s >>> 3) + (cos3_s >>> 3);

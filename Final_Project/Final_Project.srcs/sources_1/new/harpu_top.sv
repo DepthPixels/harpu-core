@@ -218,6 +218,9 @@ module harpu_top (
     logic signed [15:0] phys_land_x, phys_land_z, phys_shockwave_r, phys_water_radius;
     logic [7:0] phys_mon_rise, phys_mon_wet, phys_anim_phase;
     logic [1:0] phys_debug_view_mode;
+    logic ctrl_boost_fov;
+    logic phys_boost_fov;
+    logic mux_boost_fov;
 
     phys_regfile u_phys_regfile (
         .clk(Clk),
@@ -249,6 +252,7 @@ module harpu_top (
         .mon_wet(phys_mon_wet),
         .anim_phase(phys_anim_phase),
         .debug_view_mode(phys_debug_view_mode),
+        .boost_fov(phys_boost_fov),
         .fish_x(phys_fish_x),
         .fish_z(phys_fish_z),
         .fish_yaw(phys_fish_yaw)
@@ -309,6 +313,7 @@ module harpu_top (
         .tool_shape(tool_shape),
         .anim_phase(mux_anim_phase),
         .debug_view_mode(mux_debug_view_mode),
+        .boost_fov(mux_boost_fov),
         .water_radius(mux_water_radius),
         .fish_x(mux_fish_x),
         .fish_z(mux_fish_z),
@@ -359,6 +364,7 @@ module harpu_top (
         .tool_shape(tool_shape),
         .anim_phase(anim_phase),
         .debug_view_mode(debug_view_mode),
+        .boost_fov(ctrl_boost_fov),
         .inv_carve_radius(inv_carve_radius)
     );
 
@@ -392,6 +398,7 @@ module harpu_top (
         
         mux_anim_phase <= phys_override_en ? phys_anim_phase : anim_phase;
         mux_debug_view_mode <= phys_override_en ? phys_debug_view_mode : debug_view_mode;
+        mux_boost_fov <= phys_override_en ? phys_boost_fov : ctrl_boost_fov;
         
         mux_fish_x <= phys_override_en ? phys_fish_x : 16'sd0;
         mux_fish_z <= phys_override_en ? phys_fish_z : 16'sd0;
