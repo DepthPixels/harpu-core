@@ -27,6 +27,11 @@ module sdf_scene(
     input  logic signed [7:0] char_roll = 8'sd0,
     input  logic        [7:0]  mon_rise,
     input  logic        [7:0]  mon_wet,
+    input  logic        [7:0]  orb_r = 8'd96,
+    input  logic               relic_en = 1'b1,
+    input  logic signed [15:0] relic_x = 16'sd0,
+    input  logic signed [15:0] relic_y = 16'sh0300,
+    input  logic signed [15:0] relic_z = 16'sh1400,
     input  logic        [7:0]  p_carve_en,
     input  logic signed [15:0] p_carve_x [0:7],
     input  logic signed [15:0] p_carve_y [0:7],
@@ -246,6 +251,10 @@ module sdf_scene(
     logic signed [15:0] d_mon_c2, d_mon_pipe [0:9];
     logic signed [15:0] r_pil_dx, r_pil_dy, r_pil_dz;
     logic signed [15:0] d_pil_c1, d_pil_pipe [0:10];
+    logic signed [15:0] r_orb_ax, r_orb_ay, r_orb_az;
+    logic signed [15:0] d_orb_c1, d_orb_pipe [0:11];
+    logic signed [15:0] r_rel_ax, r_rel_ay, r_rel_az;
+    logic signed [15:0] d_rel_c1, d_rel_pipe [0:11];
     logic signed [15:0] r_pc_ax [0:7], r_pc_ay [0:7], r_pc_az [0:7];
     logic signed [15:0] r_pc_d [0:7], r_pc_m4 [0:3], r_pc_m2 [0:1];
     logic signed [15:0] d_pcarve_pipe [0:7];
@@ -261,13 +270,38 @@ module sdf_scene(
     end
 
     always_comb begin
-        logic signed [15:0] pbx, pby, pbz, dp_raw, dp_sat;
-        pbx = abs(r_pil_dx) - 16'sh0180;
-        pby = abs(r_pil_dy) - 16'sh0140;
+        logic signed [15:0] pbx, pby, pbz, lbx, lby, lbz, d_pillar, d_lintel, dp_raw, dp_sat;
+        logic signed [15:0] om1, om2, om3, do_raw, do_sat, dr_raw, dr_sat;
+        pbx = r_pil_dx - 16'sh0080;
+        pby = abs(r_pil_dy - 16'sh0160) - 16'sh0260;
         pbz = abs(r_pil_dz) - 16'sh0080;
-        dp_raw = max3(pbx, pby, pbz);
+        d_pillar = max3(pbx, pby, pbz);
+        lbx = abs(pos_x[0]) - 16'sh0260;
+        lby = abs(r_pil_dy - 16'sh0400) - 16'sh0050;
+        lbz = abs(r_pil_dz) - 16'sh0080;
+        d_lintel = max3(lbx, lby, lbz);
+        dp_raw = min2(d_pillar, d_lintel);
         dp_sat = (dp_raw > 16'sh1FFF) ? 16'sh1FFF : ((dp_raw < -16'sh2000) ? -16'sh2000 : dp_raw);
-        d_pil_c1 = dp_sat <<< 2;
+        d_pil_c1 = dp_sat <<< 1;
+
+        if (orb_r != 8'd0) begin
+            om1 = max3(r_orb_ax, r_orb_ay, r_orb_az);
+            om3 = min3(r_orb_ax, r_orb_ay, r_orb_az);
+            om2 = r_orb_ax + r_orb_ay + r_orb_az - om1 - om3;
+            do_raw = om1 + (om2 >>> 2) + (om3 >>> 2) - $signed({8'd0, orb_r});
+            do_sat = (do_raw > 16'sh1FFF) ? 16'sh1FFF : ((do_raw < -16'sh2000) ? -16'sh2000 : do_raw);
+            d_orb_c1 = do_sat <<< 1;
+        end else begin
+            d_orb_c1 = 16'sh7FFF;
+        end
+
+        if (relic_en) begin
+            dr_raw = ((r_rel_ax + r_rel_ay + r_rel_az) >>> 1) - 16'sh0030;
+            dr_sat = (dr_raw > 16'sh1FFF) ? 16'sh1FFF : ((dr_raw < -16'sh2000) ? -16'sh2000 : dr_raw);
+            d_rel_c1 = dr_sat <<< 1;
+        end else begin
+            d_rel_c1 = 16'sh7FFF;
+        end
     end
 
     logic signed [15:0] pc_d_comb [0:7];
@@ -290,6 +324,8 @@ module sdf_scene(
             r_mon_dx <= 16'sh0000; r_mon_dy <= 16'sh0000; r_mon_dz <= 16'sh0000;
             r_mon_lx <= 16'sh0000; r_mon_ly <= 16'sh0000; r_mon_lz <= 16'sh0000;
             r_pil_dx <= 16'sh0000; r_pil_dy <= 16'sh0000; r_pil_dz <= 16'sh0000;
+            r_orb_ax <= 16'sh1FFF; r_orb_ay <= 16'sh1FFF; r_orb_az <= 16'sh1FFF;
+            r_rel_ax <= 16'sh1FFF; r_rel_ay <= 16'sh1FFF; r_rel_az <= 16'sh1FFF;
             for (int i = 0; i < 8; i++) begin
                 r_pc_ax[i] <= 16'sh1FFF; r_pc_ay[i] <= 16'sh1FFF; r_pc_az[i] <= 16'sh1FFF;
                 r_pc_d[i]  <= 16'sh1FFF;
@@ -298,11 +334,15 @@ module sdf_scene(
             for (int i = 0; i < 2; i++) r_pc_m2[i] <= 16'sh1FFF;
             for (int i = 0; i < 10; i++) d_mon_pipe[i] <= 16'sh7FFF;
             for (int i = 0; i < 11; i++) d_pil_pipe[i] <= 16'sh7FFF;
+            for (int i = 0; i < 12; i++) begin
+                d_orb_pipe[i] <= 16'sh7FFF;
+                d_rel_pipe[i] <= 16'sh7FFF;
+            end
             for (int i = 0; i < 8; i++)  d_pcarve_pipe[i] <= 16'sh7FFF;
         end else begin
             r_mon_dx <= pos_x_in;
             r_mon_dy <= pos_y_in - (-16'sh0130 + $signed({7'd0, mon_rise, 1'b0}));
-            r_mon_dz <= pos_z_in - 16'sh0380;
+            r_mon_dz <= pos_z_in - 16'sh1E00;
 
             r_mon_lx <= r_mon_dx;
             r_mon_ly <= r_mon_dy - 16'((32'(r_mon_dz) * 32'($signed({9'd0, mon_rise[7:1]}))) >>> 8);
@@ -311,11 +351,23 @@ module sdf_scene(
             d_mon_pipe[0] <= d_mon_c2;
             for (int i = 1; i < 10; i++) d_mon_pipe[i] <= d_mon_pipe[i-1];
 
-            r_pil_dx <= pos_x_in;
-            r_pil_dy <= pos_y_in - 16'sh0040;
-            r_pil_dz <= pos_z_in - 16'sh0680;
+            r_pil_dx <= abs(abs(pos_x_in) - 16'sh01E0);
+            r_pil_dy <= pos_y_in;
+            r_pil_dz <= pos_z_in - 16'sh2000;
             d_pil_pipe[0] <= d_pil_c1;
             for (int i = 1; i < 11; i++) d_pil_pipe[i] <= d_pil_pipe[i-1];
+
+            r_orb_ax <= abs(pos_x_in);
+            r_orb_ay <= abs(pos_y_in - 16'sh0300);
+            r_orb_az <= abs(pos_z_in - 16'sh2000);
+            d_orb_pipe[0] <= d_orb_c1;
+            for (int i = 1; i < 12; i++) d_orb_pipe[i] <= d_orb_pipe[i-1];
+
+            r_rel_ax <= abs(pos_x_in - relic_x);
+            r_rel_ay <= abs(pos_y_in - relic_y);
+            r_rel_az <= abs(pos_z_in - relic_z);
+            d_rel_pipe[0] <= d_rel_c1;
+            for (int i = 1; i < 12; i++) d_rel_pipe[i] <= d_rel_pipe[i-1];
 
             for (int i = 0; i < 8; i++) begin
                 r_pc_ax[i] <= abs(pos_x_in - p_carve_x[i]);
@@ -450,12 +502,14 @@ module sdf_scene(
     logic signed [15:0] d_coral_c12;
 
     // Leaping Golden Fish SDF Pipeline (0 DSPs, Cycles 1–13)
-    logic fish_valid_c1, fish_valid_c2, fish_valid_c3, fish_valid_c4;
+    logic fish_valid_c1, fish_valid_c2, fish_valid_c2_d1, fish_valid_c2_d2, fish_valid_c3, fish_valid_c4;
     logic signed [15:0] fx_wig_c1, fz_c1, y_arc_c1;
     logic signed [15:0] fx_wig_c2, fz_c2, y_arc_c2;
+    logic signed [15:0] fx_wig_c2_d1, fz_c2_d1, y_arc_c2_d1;
+    logic signed [15:0] fx_wig_c2_d2, fz_c2_d2, y_arc_c2_d2;
     logic signed [15:0] fx_wig_c3, fy_c3, fz_c3, fz_wig;
     logic signed [15:0] fish_max_c2, fish_mid_c2, fish_min_c2, ax;
-    logic signed [15:0] d_fish_pipe [0:6];
+    logic signed [15:0] d_fish_pipe [0:4];
     logic signed [15:0] d_fish_c12;
     logic signed [15:0] r_sin_fish_yaw, r_cos_fish_yaw;
     logic signed [15:0] r_fish_orb_sin, r_fish_orb_cos;
@@ -463,7 +517,7 @@ module sdf_scene(
     logic signed [15:0] world_radius_c0, r_world_radius, depth_c1;
     logic signed [15:0] g_sum;
     logic signed [15:0] g_sum_pipe [0:9]; // 10 cycle delay to match sqrt_sq_D
-    logic signed [15:0] height, height_seabed;
+    logic signed [15:0] height, height_seabed, height_c3c, r_pos_y_c3_d1;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -498,6 +552,8 @@ module sdf_scene(
             // Fish pipeline reset
             fish_valid_c1 <= 1'b0;
             fish_valid_c2 <= 1'b0;
+            fish_valid_c2_d1 <= 1'b0;
+            fish_valid_c2_d2 <= 1'b0;
             fish_valid_c3 <= 1'b0;
             fish_valid_c4 <= 1'b0;
             r_sin_fish_yaw <= 16'sh0000;
@@ -512,6 +568,12 @@ module sdf_scene(
             fx_wig_c2 <= 16'sh7FFF;
             fz_c2 <= 16'sh7FFF;
             y_arc_c2 <= 16'sh0000;
+            fx_wig_c2_d1 <= 16'sh7FFF;
+            fz_c2_d1 <= 16'sh7FFF;
+            y_arc_c2_d1 <= 16'sh0000;
+            fx_wig_c2_d2 <= 16'sh7FFF;
+            fz_c2_d2 <= 16'sh7FFF;
+            y_arc_c2_d2 <= 16'sh0000;
             fx_wig_c3 <= 16'sh7FFF;
             fy_c3 <= 16'sh7FFF;
             fz_c3 <= 16'sh7FFF;
@@ -519,7 +581,7 @@ module sdf_scene(
             fish_mid_c2 <= 16'sh7FFF;
             fish_min_c2 <= 16'sh7FFF;
             d_fish_c12 <= 16'sh7FFF;
-            for (int i = 0; i < 7; i++) begin
+            for (int i = 0; i < 5; i++) begin
                 d_fish_pipe[i] <= 16'sh7FFF;
             end
         end else begin
@@ -532,13 +594,13 @@ module sdf_scene(
             logic signed [15:0] abs_fx, abs_fy, abs_fz, abs_fz_wig, L, az;
             logic signed [15:0] d_fish_raw, d_fish_q6_10;
 
-            diff_gm = abs(d_ground_pipe[7] - d_mon_pipe[9]);
+            diff_gm = abs(d_ground_pipe[6] - d_mon_pipe[9]);
             h_gm    = (diff_gm < 16'sh0100) ? (16'sh0100 - diff_gm) : 16'sh0000;
-            r_d_gm  <= min2(d_ground_pipe[7], d_mon_pipe[9]) - (h_gm >>> 2);
+            r_d_gm  <= min2(d_ground_pipe[6], d_mon_pipe[9]) - (h_gm >>> 2);
             if (diff_gm < $signed({8'd0, mon_wet[7:1], 1'b0}) && (mon_wet > 8'd4) && (mat_id_out_pipe[10] == 4'd1)) begin
                 r_mat_gm  <= 4'd2;
                 r_is_g_gm <= 1'b0;
-            end else if (d_mon_pipe[9] < d_ground_pipe[7]) begin
+            end else if (d_mon_pipe[9] < d_ground_pipe[6]) begin
                 r_mat_gm  <= 4'd5;
                 r_is_g_gm <= 1'b0;
             end else begin
@@ -547,14 +609,24 @@ module sdf_scene(
             end
 
             d_all_c        = min2(d_pcarve_pipe[7], d_sbin_pipe[6]);
-            r_d_pil_carved <= max2(d_pil_pipe[10], -d_all_c);
-            r_pil_mat_id   <= (-d_all_c >= d_pil_pipe[10] - 16'sh0010) ? 4'd6 : 4'd5;
+            r_d_pil_carved <= d_pil_pipe[10];
+            r_pil_mat_id   <= 4'd5;
 
-            // Cycle 1:
-            flood_margin_c1 <= water_radius - r_world_radius;
-            cx_c1 <= {{7{pos_x[0][8]}}, pos_x[0][8:0]};
-            cz_c1 <= {{7{pos_z[0][8]}}, pos_z[0][8:0]};
-            coral_valid_c1 <= underwater_pass_pipe[0] && (water_radius > r_world_radius) && ((water_radius - r_world_radius) > 16'sh0080) && (r_world_radius > 16'sh0180);
+            // Cycle 1: randomized coral cell jitter & density
+            begin
+                logic [6:0] c_ix, c_iz, c_hx, c_hz;
+                logic signed [15:0] c_jx, c_jz;
+                c_ix = pos_x[0][15:9];
+                c_iz = pos_z[0][15:9];
+                c_hx = (c_ix ^ {c_iz[3:0], c_iz[6:4]}) + 7'd29;
+                c_hz = (c_iz ^ {c_ix[2:0], c_ix[6:3]}) + 7'd53;
+                c_jx = $signed({{9{c_hx[5]}}, c_hx[5:0], 1'b0});
+                c_jz = $signed({{9{c_hz[5]}}, c_hz[5:0], 1'b0});
+                flood_margin_c1 <= water_radius - r_world_radius;
+                cx_c1 <= {{7{pos_x[0][8]}}, pos_x[0][8:0]} - c_jx;
+                cz_c1 <= {{7{pos_z[0][8]}}, pos_z[0][8:0]} - c_jz;
+                coral_valid_c1 <= underwater_pass_pipe[0] && (pos_z[0] > 16'sd4352) && ((c_hx[1:0] ^ c_hz[1:0]) != 2'b00) && (water_radius > r_world_radius) && ((water_radius - r_world_radius) > 16'sh0080) && (r_world_radius > 16'sh0180);
+            end
 
             // Cycle 2:
             cx_c2 <= cx_c1;
@@ -675,11 +747,20 @@ module sdf_scene(
 
             // Cycle 3..12: (keep unchanged to preserve 14-cycle latency)
 
-            // Cycle 3: anchor Y to exact local wave surface height (0.31 units underwater, breaching at peak y_arc_c2)
-            fish_valid_c3 <= fish_valid_c2;
-            fx_wig_c3 <= fx_wig_c2;
-            fz_c3 <= fz_c2;
-            fy_c3 <= pos_y[2] - (height - 16'sh0050 + y_arc_c2);
+            fish_valid_c2_d1 <= fish_valid_c2;
+            fx_wig_c2_d1     <= fx_wig_c2;
+            fz_c2_d1         <= fz_c2;
+            y_arc_c2_d1      <= y_arc_c2;
+
+            fish_valid_c2_d2 <= fish_valid_c2_d1;
+            fx_wig_c2_d2     <= fx_wig_c2_d1;
+            fz_c2_d2         <= fz_c2_d1;
+            y_arc_c2_d2      <= y_arc_c2_d1;
+
+            fish_valid_c3 <= fish_valid_c2_d2;
+            fx_wig_c3 <= fx_wig_c2_d2;
+            fz_c3 <= fz_c2_d2;
+            fy_c3 <= r_pos_y_c3_d1 - (height_c3c - 16'sh0050 + y_arc_c2_d2);
 
             // Cycle 4: 3-way sort
             fish_valid_c4 <= fish_valid_c3;
@@ -737,12 +818,12 @@ module sdf_scene(
 
             d_fish_pipe[0] <= fish_valid_c4 ? (d_fish_q6_10 <<< 2) : 16'sh7FFF;
 
-            for (int i = 1; i < 7; i++) begin
+            for (int i = 1; i < 5; i++) begin
                 d_fish_pipe[i] <= d_fish_pipe[i-1];
             end
 
-            if (d_fish_pipe[6] < 16'sh7FFF) begin
-                d_fish_c12 <= d_fish_pipe[6] - (d_fish_pipe[6] >>> 2);
+            if (d_fish_pipe[4] < 16'sh7FFF) begin
+                d_fish_c12 <= d_fish_pipe[4] - (d_fish_pipe[4] >>> 2);
             end else begin
                 d_fish_c12 <= 16'sh7FFF;
             end
@@ -931,8 +1012,8 @@ module sdf_scene(
     // Heightfield for dunes/ocean
 
     // Trochoidal Swell Configuration (Q8.8)
-    localparam logic [7:0] TROCH_K_DUNE1  = 8'd48;
-    localparam logic [7:0] TROCH_K_DUNE2  = 8'd32;
+    localparam logic [7:0] TROCH_K_DUNE1  = 8'd24;
+    localparam logic [7:0] TROCH_K_DUNE2  = 8'd16;
     localparam logic [7:0] TROCH_K_SWELL1 = 8'd56;
     localparam logic [7:0] TROCH_K_SWELL2 = 8'd40;
 
@@ -950,9 +1031,28 @@ module sdf_scene(
     logic signed [15:0] sin_rip2_comb, cos_rip2_comb, sin_rip2, cos_rip2;
     logic signed [15:0] sin3, cos3, sin3_comb, cos3_comb, cos3_s;
     logic signed [15:0] caust_h, caust_gx, caust_gz;
+    logic signed [15:0] r_s2t, r_s3t, s2t_c3, s3t_c3;
+    logic [7:0]         r_wb_c3;
     logic signed [15:0] r_wave_h, r_caust_h, r_height_base, r_height_seabed, r_pos_y_c3;
-    logic               r_uw_c3;
+    logic signed [15:0] r_caust_h_d1, r_height_base_d1, r_height_seabed_d1, r_dune_h_d1;
+    logic               r_uw_c3, r_uw_c3_d1;
     logic signed [15:0] wave_h, cos2_s, rip_w, rip2_w;
+    logic signed [15:0] r_dune_h, r_dune_gx, r_dune_gz;
+    logic signed [15:0] dune_h_c2, dune_gx_c2, dune_gz_c2;
+    logic signed [15:0] r_u_b_c1, r_sw_u_c1, r_wall_h_c1, r_wall_gx_c1, r_wall_gz_c1;
+    logic               r_zw_neg_c1, r_sw_neg_c1, r_xp_sign_c1, r_ax_ok_c1, r_is_ww_c1;
+    logic signed [15:0] r_bell_b_c2, r_sw_bell_c2, r_u_b_c2, r_sw_u_c2;
+    logic signed [15:0] r_wall_h_c2, r_wall_gx_c2, r_wall_gz_c2;
+    logic               r_zw_neg_c2, r_sw_neg_c2, r_xp_sign_c2, r_ax_ok_c2, r_is_ww_c2;
+    logic signed [15:0] u_b_c0, sw_u_c0, wall_h_c0, wall_gx_c0, wall_gz_c0;
+    logic               zw_neg_c0, sw_neg_c0, xp_sign_c0, ax_ok_c0, is_ww_c0;
+    logic signed [15:0] bell_b_c1, sw_bell_c1;
+    logic signed [31:0] dune_dz_c1b, dune_r2_c1b;
+    logic signed [31:0] dune_ax32_c1b, dune_az32_c1b;
+    logic signed [31:0] dune_prod_c1b, dune_val_c1b, dune_gx32_c1b, dune_gz32_c1b;
+    logic signed [15:0] dune_d1_c1;
+    logic signed [31:0] dune_dz_c1, dune_r2_c1;
+    logic signed [31:0] dune_prod_c1, dune_val_c1;
     logic signed [15:0] ground_y0 = 16'shFF00; // -1.0
     logic signed [15:0] d_ground;
     logic signed [15:0] grad_x, grad_y, grad_z;
@@ -961,14 +1061,20 @@ module sdf_scene(
     logic [7:0] wave_blend_c1;
     logic [7:0] wave_blend_pipe [0:11];
 
-    // Cycle 0: octagonal horizontal radius
+    // Cycle 0: octagonal horizontal radius centered at Sanctuary Lake (0, +36.0 = +9216)
     always_comb begin
-        world_radius_c0 = max2(abs(pos_x_in), abs(pos_z_in)) + (min2(abs(pos_x_in), abs(pos_z_in)) >>> 1);
+        logic signed [15:0] wz_c0;
+        wz_c0 = pos_z_in - 16'sh2400;
+        world_radius_c0 = max2(abs(pos_x_in), abs(wz_c0)) + (min2(abs(pos_x_in), abs(wz_c0)) >>> 1);
     end
 
-    // Cycle 1: material & shore depth ramp (wave_blend = 0 at shore -> 255 at >=1.0 unit deep)
+    // Cycle 1: material & shore depth ramp (preventing water from flooding Zone 0 south of z=4352)
     always_comb begin
+        logic signed [15:0] z_margin_c1;
         depth_c1 = water_radius - r_world_radius;
+        z_margin_c1 = pos_z[0] - 16'sd4352;
+        if (z_margin_c1 < depth_c1) depth_c1 = z_margin_c1;
+
         if (depth_c1 <= 16'sh0000) begin
             wave_blend_c1 = 8'd0;
         end else if (depth_c1 >= 16'sh0200) begin
@@ -977,15 +1083,121 @@ module sdf_scene(
             wave_blend_c1 = depth_c1[8:1];
         end
 
-        if (abs(r_world_radius - water_radius) < 16'sh0008) begin
+        if (abs(depth_c1) < 16'sh0008 && pos_z[0] > 16'sd4344) begin
             mat_id_out_comb = 3'd2; // Thin Foam Edge
-        end else if (r_world_radius < water_radius) begin
+        end else if (depth_c1 > 16'sh0000) begin
             mat_id_out_comb = 3'd1; // Water
-        end else if (r_world_radius > water_radius) begin
-            mat_id_out_comb = 3'd3; // Sand
         end else begin
-            mat_id_out_comb = 3'd0; // Default Material (Ground)
+            mat_id_out_comb = 3'd3; // Sand
         end
+
+        dune_d1_c1 = 16'sd0;
+    end
+
+    // Cycle 0 (0 DSP): compute normalized dune/wave/wall coordinates from pos_x_in/pos_z_in
+    always_comb begin
+        logic [7:0] xp_b, xt_b;
+        logic signed [15:0] zw_b, azw_b, ax_b, sw_z, sw_az, sw_tx, sw_u_raw;
+        xp_b = pos_x_in[10:3];
+        xt_b = {1'b0, (xp_b[7] ? ~xp_b[6:0] : xp_b[6:0])};
+        zw_b = pos_z_in - 16'sd4096 + ($signed({8'd0, xt_b}) - 16'sd64);
+        azw_b = (zw_b < 16'sd0) ? -zw_b : zw_b;
+        ax_b = (pos_x_in < 16'sd0) ? -pos_x_in : pos_x_in;
+
+        xp_sign_c0 = xp_b[7];
+        zw_neg_c0  = (zw_b < 16'sd0);
+        ax_ok_c0   = (ax_b < 16'sd8448);
+        if (zw_b < 16'sd0) begin
+            u_b_c0 = (azw_b >= 16'sd2048) ? 16'sd256 : (azw_b >>> 3);
+        end else begin
+            u_b_c0 = (azw_b >= 16'sd1536) ? 16'sd256 : ((azw_b >>> 3) + (azw_b >>> 5) + (azw_b >>> 7));
+        end
+        if (u_b_c0 > 16'sd256) u_b_c0 = 16'sd256;
+
+        if (pos_z_in < 16'sd4352) begin
+            is_ww_c0 = 1'b0;
+            sw_z = pos_z_in + 16'sd2048 + ($signed({8'd0, xt_b}) - 16'sd64);
+            sw_az = (sw_z < 16'sd0) ? -sw_z : sw_z;
+            sw_neg_c0 = (sw_z < 16'sd0);
+            sw_u_raw = (sw_az >= 16'sd1536) ? 16'sd256 : ((sw_az >>> 3) + (sw_az >>> 5) + (sw_az >>> 7));
+            if (ax_b <= 16'sd5120) begin
+                sw_tx = 16'sd256;
+            end else if (ax_b >= 16'sd7168) begin
+                sw_tx = 16'sd0;
+            end else begin
+                sw_tx = 16'sd256 - ((ax_b - 16'sd5120) >>> 3);
+            end
+            sw_u_c0 = sw_u_raw + (16'sd256 - sw_tx);
+            if (sw_u_c0 > 16'sd256) sw_u_c0 = 16'sd256;
+        end else if (water_radius > 16'sh0600 && pos_z_in > 16'sd5632 && (world_radius_c0 + 16'sd512) < water_radius) begin
+            logic signed [15:0] ww_phase, ww_z, ww_az;
+            is_ww_c0 = 1'b1;
+            ww_phase = (pos_z_in - 16'sd6144 + ($signed({8'd0, xt_b}) - 16'sd64) - $signed({5'd0, anim_phase, 3'd0})) & 16'sh0FFF;
+            ww_z     = ww_phase - 16'sd2048;
+            ww_az    = (ww_z < 16'sd0) ? -ww_z : ww_z;
+            sw_neg_c0 = (ww_z < 16'sd0);
+            sw_u_c0   = (ww_az >= 16'sd512) ? 16'sd256 : (ww_az >>> 1);
+        end else begin
+            is_ww_c0  = 1'b0;
+            sw_neg_c0 = 1'b0;
+            sw_u_c0   = 16'sd256;
+        end
+
+        wall_h_c0  = 16'sd0;
+        wall_gx_c0 = 16'sd0;
+        wall_gz_c0 = 16'sd0;
+        if (pos_z_in < 16'sd4352) begin
+            if (ax_b > 16'sd8192) begin
+                logic signed [15:0] wx;
+                wx = ax_b - 16'sd8192;
+                wall_h_c0  = (wx > 16'sd512) ? 16'sd2048 : (wx <<< 2);
+                wall_gx_c0 = (pos_x_in < 16'sd0) ? -16'sd768 : 16'sd768;
+            end
+            if (pos_z_in < -16'sd9216) begin
+                logic signed [15:0] ws, wsh;
+                ws = -16'sd9216 - pos_z_in;
+                wsh = (ws > 16'sd512) ? 16'sd2048 : (ws <<< 2);
+                if (wsh > wall_h_c0) wall_h_c0 = wsh;
+                wall_gz_c0 = -16'sd768;
+            end
+        end
+    end
+
+    // Cycle 1 (1 DSP): bell = 256 - u^2
+    always_comb begin
+        logic signed [15:0] u2_b, sw_u2;
+        u2_b       = 16'((32'(r_u_b_c1) * 32'(r_u_b_c1)) >>> 8);
+        bell_b_c1  = 16'sd256 - u2_b;
+        sw_u2      = 16'((32'(r_sw_u_c1) * 32'(r_sw_u_c1)) >>> 8);
+        sw_bell_c1 = 16'sd256 - sw_u2;
+    end
+
+    // Cycle 2 (1 DSP): b2 = bell^2, gradients, sum -> registered into r_dune_* at Cycle 3
+    always_comb begin
+        logic signed [15:0] b2_b, sw_b2, dh_raw, gz_raw, sw_h, sw_gz, ub_prod, sw_prod;
+        b2_b    = 16'((32'(r_bell_b_c2) * 32'(r_bell_b_c2)) >>> 8);
+        ub_prod = 16'((32'(r_u_b_c2) * 32'(r_bell_b_c2)) >>> 8);
+        if (b2_b > 16'sd0 && r_ax_ok_c2) begin
+            dh_raw = (b2_b <<< 1) + b2_b + (b2_b >>> 1);
+            gz_raw = r_zw_neg_c2 ? (ub_prod + (ub_prod >>> 1)) : -(ub_prod <<< 1);
+        end else begin
+            dh_raw = 16'sd0;
+            gz_raw = 16'sd0;
+        end
+
+        sw_b2   = 16'((32'(r_sw_bell_c2) * 32'(r_sw_bell_c2)) >>> 8);
+        sw_prod = 16'((32'(r_sw_u_c2) * 32'(r_sw_bell_c2)) >>> 9);
+        if (sw_b2 > 16'sd0) begin
+            sw_h  = r_is_ww_c2 ? (sw_b2 + (sw_b2 >>> 2)) : (sw_b2 + (sw_b2 >>> 1) + (sw_b2 >>> 2));
+            sw_gz = r_sw_neg_c2 ? sw_prod : -sw_prod;
+        end else begin
+            sw_h  = 16'sd0;
+            sw_gz = 16'sd0;
+        end
+
+        dune_h_c2  = dh_raw + sw_h + r_wall_h_c2;
+        dune_gz_c2 = gz_raw + sw_gz + r_wall_gz_c2;
+        dune_gx_c2 = (r_xp_sign_c2 ? -((gz_raw + sw_gz) >>> 3) : ((gz_raw + sw_gz) >>> 3)) + r_wall_gx_c2;
     end
 
     // Cycle 2: LUT lookup from registered r_theta1 (static base) / r_theta2 (animated ocean swell)
@@ -1069,21 +1281,21 @@ module sdf_scene(
             // Cycle 1 registers
             r_world_radius   <= world_radius_c0;
             r_theta1_base    <= pos_x_in[10:3] + pos_z_in[11:4];
-            r_theta2_base    <= pos_z_in[9:2]  - pos_x_in[10:3];
+            r_theta2_base    <= pos_z_in[9:2]  - pos_x_in[9:2];
             r_theta_d2_base  <= pos_z_in[11:4] - pos_x_in[10:3];
-            r_theta_rip_base  <= {pos_x_in[6:0], 1'b0} + pos_z_in[7:0];
-            r_theta_rip2_base <= pos_z_in[7:0] - pos_x_in[8:1] + pos_z_in[9:2];
-            r_theta3_base <= pos_x_in[9:2] + pos_z_in[10:3];
+            r_theta_rip_base  <= {pos_x_in[6:0], 1'b0} - pos_z_in[8:1];
+            r_theta_rip2_base <= {pos_z_in[6:0], 1'b0} + pos_x_in[8:1];
+            r_theta3_base <= pos_x_in[9:2] + pos_z_in[9:2];
 
-            // Cycle 2 registers (r_theta1 & r_theta_d2 are STATIC base dunes; r_theta2 & r_theta3 are animated ocean swells)
+            // Cycle 2 registers (omnidirectional multi-axis lake chop)
             r_theta1           <= r_theta1_base;
             r_theta2           <= r_theta2_base - anim_phase;
             r_theta_d2         <= r_theta_d2_base;
             r_theta_rip        <= (wave_blend_c1 != 8'd0)
-                                    ? (r_theta_rip_base  + {2'd0, (r_theta2_base[7] ? ~r_theta2_base[6:1] : r_theta2_base[6:1])} + {anim_phase[6:0], 1'b0})
+                                    ? (r_theta_rip_base  + {2'd0, (r_theta3_base[7] ? ~r_theta3_base[6:1] : r_theta3_base[6:1])} + anim_phase)
                                     : (r_theta_rip_base  + {3'd0, (r_theta2_base[7] ? ~r_theta2_base[6:2] : r_theta2_base[6:2])});
-            r_theta_rip2       <= (wave_blend_c1 != 8'd0) ? (r_theta_rip2_base - {2'd0, (r_theta2_base[7] ? ~r_theta2_base[6:1] : r_theta2_base[6:1])} - anim_phase) : r_theta_rip2_base;
-            r_theta3           <= r_theta3_base + {anim_phase[6:0], 1'b0};
+            r_theta_rip2       <= (wave_blend_c1 != 8'd0) ? (r_theta_rip2_base - {2'd0, (r_theta2_base[7] ? ~r_theta2_base[6:1] : r_theta2_base[6:1])} - anim_slow2) : r_theta_rip2_base;
+            r_theta3           <= r_theta3_base + anim_slow2;
             mat_id_out_pipe[0] <= mat_id_out_comb;
             wave_blend_pipe[0] <= wave_blend_c1;
             for (int i = 1; i < 12; i++) begin
@@ -1105,13 +1317,52 @@ module sdf_scene(
             sin3 <= sin3_comb;
             cos3 <= cos3_comb;
 
-            // Cycle 3A -> 3B timing cut registers (splits DSP48E1 wave_h from height/dy_g/sat)
-            r_wave_h        <= wave_h;
+            // Cycle 3A -> 3B timing cut registers (splits troch DSPs from wave_h DSP)
+            r_s2t           <= s2t_c3;
+            r_s3t           <= s3t_c3;
+            r_wb_c3         <= wave_blend_pipe[1];
             r_caust_h       <= caust_h;
-            r_height_base   <= ground_y0 + (troch(sin1, cos1, TROCH_K_DUNE1) >>> 1) + (troch(sin_d2, cos_d2, TROCH_K_DUNE2) >>> 2) + (g_sum >>> 3);
+            // Dune/Wall 3-stage pipeline registers (Cycle 0->1, Cycle 1->2, Cycle 2->3)
+            r_u_b_c1     <= u_b_c0;
+            r_sw_u_c1    <= sw_u_c0;
+            r_wall_h_c1  <= wall_h_c0;
+            r_wall_gx_c1 <= wall_gx_c0;
+            r_wall_gz_c1 <= wall_gz_c0;
+            r_zw_neg_c1  <= zw_neg_c0;
+            r_sw_neg_c1  <= sw_neg_c0;
+            r_xp_sign_c1 <= xp_sign_c0;
+            r_ax_ok_c1   <= ax_ok_c0;
+            r_is_ww_c1   <= is_ww_c0;
+
+            r_bell_b_c2  <= bell_b_c1;
+            r_sw_bell_c2 <= sw_bell_c1;
+            r_u_b_c2     <= r_u_b_c1;
+            r_sw_u_c2    <= r_sw_u_c1;
+            r_wall_h_c2  <= r_wall_h_c1;
+            r_wall_gx_c2 <= r_wall_gx_c1;
+            r_wall_gz_c2 <= r_wall_gz_c1;
+            r_zw_neg_c2  <= r_zw_neg_c1;
+            r_sw_neg_c2  <= r_sw_neg_c1;
+            r_xp_sign_c2 <= r_xp_sign_c1;
+            r_ax_ok_c2   <= r_ax_ok_c1;
+            r_is_ww_c2   <= r_is_ww_c1;
+
+            r_dune_h        <= dune_h_c2;
+            r_dune_gx       <= dune_gx_c2;
+            r_dune_gz       <= dune_gz_c2;
+            r_height_base   <= ground_y0 + (troch(sin1, cos1, TROCH_K_DUNE1) >>> 2) + (troch(sin_d2, cos_d2, TROCH_K_DUNE2) >>> 3) + (g_sum >>> 3) + r_dune_h;
             r_height_seabed <= height_seabed;
             r_pos_y_c3      <= pos_y[2];
             r_uw_c3         <= underwater_pass_pipe[2];
+
+            // Cycle 3B -> 3C timing cut registers (splits wave_h DSP from height/dy_g/sat)
+            r_wave_h           <= wave_h;
+            r_caust_h_d1       <= r_caust_h;
+            r_height_base_d1   <= r_height_base;
+            r_height_seabed_d1 <= r_height_seabed;
+            r_dune_h_d1        <= r_dune_h;
+            r_pos_y_c3_d1      <= r_pos_y_c3;
+            r_uw_c3_d1         <= r_uw_c3;
 
             // Cycle 4..13 delay pipes (grad_*: 10 stages from C3; d_ground_pipe: 9 stages from C4)
             grad_x_pipe[0] <= grad_x;
@@ -1132,13 +1383,12 @@ module sdf_scene(
 
     always_comb begin
         logic signed [16:0] swell_sum;
-        logic signed [15:0] s2t, s3t;
         logic [7:0] c1_p, c2_p, c1_t, c2_t;
-        logic signed [15:0] height_c3b, dy_g, dy_g_sat, caust_cell;
-        s2t = troch(sin2, cos2, TROCH_K_SWELL1);
-        s3t = troch(sin3, cos3, TROCH_K_SWELL2);
-        swell_sum = s2t + ((s2t > 16'sh0000) ? (s2t >>> 2) : 16'sh0000) + (s3t >>> 1);
-        wave_h   = 16'((32'(swell_sum) * 32'($signed({8'd0, wave_blend_pipe[1]}))) >>> 10);
+        logic signed [15:0] dy_g, dy_g_sat, caust_cell;
+        s2t_c3 = troch(sin2, cos2, TROCH_K_SWELL1);
+        s3t_c3 = troch(sin3, cos3, TROCH_K_SWELL2);
+        swell_sum = (r_s2t >>> 1) + (r_s3t >>> 1);
+        wave_h   = 16'((32'(swell_sum) * 32'($signed({8'd0, r_wb_c3}))) >>> 10);
         cos2_s   = 16'((32'(cos2) * 32'($signed({8'd0, wave_blend_pipe[1]}))) >>> 8);
         cos3_s   = 16'((32'(cos3) * 32'($signed({8'd0, wave_blend_pipe[1]}))) >>> 8);
         rip_w    = (wave_blend_pipe[1] != 8'd0) ? (cos_rip  >>> 1) : (cos_rip  >>> 4);
@@ -1149,30 +1399,30 @@ module sdf_scene(
         c1_t = {1'b0, (c1_p[7] ? ~c1_p[6:0] : c1_p[6:0])};
         c2_t = {1'b0, (c2_p[7] ? ~c2_p[6:0] : c2_p[6:0])};
         caust_cell = (g_sum > 16'sh0000) ? g_sum : 16'sh0000;
-        caust_h    = (wave_blend_pipe[1] > 8'd128) ? (caust_cell >>> 3)
-                   : (wave_blend_pipe[1] > 8'd64)  ? (caust_cell >>> 4)
+        caust_h    = (wave_blend_pipe[1] > 8'd128) ? ((caust_cell >>> 3) + (sin_rip >>> 5) + (sin_rip2 >>> 5))
+                   : (wave_blend_pipe[1] > 8'd64)  ? ((caust_cell >>> 4) + (sin_rip >>> 6))
                    : (wave_blend_pipe[1] == 8'd0)  ? (sin_rip >>> 6)
                    : 16'sh0000;
         caust_gx   = 16'sh0000;
         caust_gz   = 16'sh0000;
 
-        height        = ground_y0 + (troch(sin1, cos1, TROCH_K_DUNE1) >>> 1) + (troch(sin_d2, cos_d2, TROCH_K_DUNE2) >>> 2) + (g_sum >>> 3) + wave_h;
+        height        = ground_y0 + (sin1 >>> 1) + (sin_d2 >>> 2);
         height_seabed = ground_y0 + (sin1 >>> 1) + (sin_d2 >>> 2) - 16'sh00C0;
         if (wave_blend_pipe[1] != 8'd0 && !underwater_pass_pipe[2]) begin
-            grad_x = caust_cell - (cos2_s >>> 3) + (cos3_s >>> 3);
+            grad_x = caust_cell - (cos2_s >>> 3) + (cos3_s >>> 3) + (rip_w >>> 2);
             grad_y = 16'sh0100;
-            grad_z = caust_cell + (cos2_s >>> 3) - (cos3_s >>> 3);
+            grad_z = caust_cell + (cos2_s >>> 3) - (cos3_s >>> 3) + (rip2_w >>> 2);
         end else begin
-            grad_x = -((cos1 >>> 1) - (cos_d2 >>> 2) - (cos2_s >>> 2) + (cos3_s >>> 3) + rip_w);
+            grad_x = -((cos1 >>> 1) - (cos_d2 >>> 2) - (cos2_s >>> 2) + (cos3_s >>> 3) + rip_w) + r_dune_gx;
             grad_y = 16'sh0100;
-            grad_z = -((cos1 >>> 2) + (cos_d2 >>> 2) + (cos2_s >>> 1) + (cos3_s >>> 4) + rip_w);
+            grad_z = -((cos1 >>> 2) + (cos_d2 >>> 2) + (cos2_s >>> 1) + (cos3_s >>> 4) + rip_w) + r_dune_gz;
         end
 
-        // Cycle 3B: registered wave_h + caust_h -> d_ground
-        height_c3b = r_height_base + r_wave_h + r_caust_h;
-        dy_g       = (r_uw_c3 == 1'b0) ? (r_pos_y_c3 - height_c3b) : (r_pos_y_c3 - r_height_seabed);
+        // Cycle 3C: registered wave_h + caust_h -> d_ground (0.5x safe step on steep dunes/walls)
+        height_c3c = r_height_base_d1 + r_wave_h + r_caust_h_d1;
+        dy_g       = (r_uw_c3_d1 == 1'b0) ? (r_pos_y_c3_d1 - height_c3c) : (r_pos_y_c3_d1 - r_height_seabed_d1);
         dy_g_sat   = (dy_g > 16'sh1FFF) ? 16'sh1FFF : ((dy_g < -16'sh2000) ? -16'sh2000 : dy_g);
-        d_ground   = (dy_g_sat <<< 2) - dy_g_sat;
+        d_ground   = (r_dune_h_d1 > 16'sd16) ? (dy_g_sat <<< 1) : ((dy_g_sat <<< 2) - dy_g_sat);
     end
 
     //
@@ -1435,7 +1685,7 @@ module sdf_scene(
         d_raw       = sqrt_sq_D + g_val; // -radius already folded at Cycle 3
         d_carve_mod = dist_carve + g_val; // +16'sh0008 bevel already folded at Cycle 3
 
-        d_base = d_ground_pipe[8];
+        d_base = d_ground_pipe[7];
 
         if (cur_carve_en) begin
             if (surface_mode == 2'b11) begin // Ribbing + Bevel (folded inside max)
@@ -1472,6 +1722,18 @@ module sdf_scene(
         if (d_fish_c12 < final_dist_out) begin
             final_dist_out  = d_fish_c12;
             final_mat_id    = 4'd8;
+            final_is_ground = 1'b0;
+        end
+
+        if (d_orb_pipe[11] < final_dist_out) begin
+            final_dist_out  = d_orb_pipe[11];
+            final_mat_id    = 4'd9;
+            final_is_ground = 1'b0;
+        end
+
+        if (d_rel_pipe[11] < final_dist_out) begin
+            final_dist_out  = d_rel_pipe[11];
+            final_mat_id    = 4'd9;
             final_is_ground = 1'b0;
         end
     end

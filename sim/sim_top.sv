@@ -31,13 +31,18 @@ module sim_top (
     output logic        [1:0]  sphere_material,
     output logic        [1:0]  control_mode,
     output logic        [1:0]  surface_mode,
-    output logic        [1:0]  tool_shape
+    output logic        [1:0]  tool_shape,
+
+    output logic signed [15:0] char_x,
+    output logic signed [15:0] char_y,
+    output logic signed [15:0] char_z,
+    output logic signed [15:0] land_x,
+    output logic signed [15:0] land_z,
+    output logic signed [15:0] shockwave_r
 );
 
     logic signed [15:0] origin_x, origin_y, origin_z;
-    logic signed [15:0] char_x, char_y, char_z;
     logic signed [15:0] char_sin_yaw, char_cos_yaw;
-    logic signed [15:0] land_x, land_z, shockwave_r;
     logic        [7:0]  mon_rise, mon_wet, p_carve_en;
     logic signed [15:0] p_carve_x [0:7], p_carve_y [0:7], p_carve_z [0:7];
     logic        [7:0]  cam_yaw, cam_pitch, cam_roll, char_yaw, char_speed;

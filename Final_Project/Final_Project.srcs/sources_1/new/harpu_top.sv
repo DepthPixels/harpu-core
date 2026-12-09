@@ -221,6 +221,10 @@ module harpu_top (
     logic ctrl_boost_fov;
     logic phys_boost_fov;
     logic mux_boost_fov;
+    logic [7:0] phys_orb_r, mux_orb_r;
+    logic phys_relic_en, mux_relic_en;
+    logic signed [15:0] phys_relic_x, phys_relic_y, phys_relic_z;
+    logic signed [15:0] mux_relic_x, mux_relic_y, mux_relic_z;
 
     phys_regfile u_phys_regfile (
         .clk(Clk),
@@ -255,7 +259,12 @@ module harpu_top (
         .boost_fov(phys_boost_fov),
         .fish_x(phys_fish_x),
         .fish_z(phys_fish_z),
-        .fish_yaw(phys_fish_yaw)
+        .fish_yaw(phys_fish_yaw),
+        .orb_r(phys_orb_r),
+        .relic_en(phys_relic_en),
+        .relic_x(phys_relic_x),
+        .relic_y(phys_relic_y),
+        .relic_z(phys_relic_z)
     );
 
     raymarch_core raymarch_inst (
@@ -317,7 +326,12 @@ module harpu_top (
         .water_radius(mux_water_radius),
         .fish_x(mux_fish_x),
         .fish_z(mux_fish_z),
-        .fish_yaw(mux_fish_yaw)
+        .fish_yaw(mux_fish_yaw),
+        .orb_r(mux_orb_r),
+        .relic_en(mux_relic_en),
+        .relic_x(mux_relic_x),
+        .relic_y(mux_relic_y),
+        .relic_z(mux_relic_z)
     );
 
     carve_controller carve_controller_inst (
@@ -391,7 +405,12 @@ module harpu_top (
         mux_land_x <= phys_override_en ? phys_land_x : land_x;
         mux_land_z <= phys_override_en ? phys_land_z : land_z;
         mux_shockwave_r <= phys_override_en ? phys_shockwave_r : shockwave_r;
-        mux_water_radius <= phys_override_en ? phys_water_radius : 16'sh0400;
+        mux_water_radius <= phys_override_en ? phys_water_radius : 16'sh0500;
+        mux_orb_r <= phys_override_en ? phys_orb_r : 8'd96;
+        mux_relic_en <= phys_override_en ? phys_relic_en : 1'b1;
+        mux_relic_x <= phys_override_en ? phys_relic_x : 16'sd0;
+        mux_relic_y <= phys_override_en ? phys_relic_y : 16'sh0300;
+        mux_relic_z <= phys_override_en ? phys_relic_z : 16'sh1400;
         
         mux_mon_rise <= phys_override_en ? phys_mon_rise : mon_rise;
         mux_mon_wet <= phys_override_en ? phys_mon_wet : mon_wet;

@@ -131,7 +131,7 @@ static uint64_t pack_gamepad_packet(SDL_GameController* pad, uint8_t strobe) {
 // Pack raw synthetic gamepad state for scripted headless testing
 static uint64_t pack_gamepad_raw(
     uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry,
-    uint8_t dpad, uint32_t btn_mask, uint8_t strobe
+    uint8_t dpad, uint32_t btn_mask, uint8_t strobe, uint8_t l2 = 0
 ) {
     uint32_t stick_word = ((uint32_t)ry << 24) |
                           ((uint32_t)rx << 16) |
@@ -141,6 +141,7 @@ static uint64_t pack_gamepad_raw(
                         (btn_mask & 0x3FF00000u) |
                         (1u << 30) |
                         ((uint32_t)(strobe & 1) << 31);
+    btn_word |= (uint32_t)l2;
     return ((uint64_t)btn_word << 32) | (uint64_t)stick_word;
 }
 
@@ -324,6 +325,8 @@ static int run_headless_suite(const std::string& out_dir) {
                   << " surf=" << (int)top->surface_mode
                   << " carve=(" << (int16_t)top->carve_x << "," << (int16_t)top->carve_y
                   << "," << (int16_t)top->carve_z << ") R=" << (int16_t)top->carve_radius
+                  << " char=(" << (int16_t)top->char_x << "," << (int16_t)top->char_y
+                  << "," << (int16_t)top->char_z << ") shock=" << (int16_t)top->shockwave_r
                   << std::endl;
     };
 
@@ -441,6 +444,75 @@ static int run_headless_suite(const std::string& out_dir) {
                 std::snprintf(buf, sizeof(buf), "wall_run_%03d", pf);
                 capture(buf, c);
             }
+        }
+    }
+
+    // Scenario reveal_dune: spawn (0,0) is inside the dune-reveal footprint
+    // (dome center (0,+448), radius 512, +448 peak), so dune_add ~ +105 lifts
+    // the spawn ground out of the lagoon. Visual QA expectation: a golden sand
+    // dome fills the view ahead blocking the ruins, and the surfer stands on
+    // dry sand (spawn ground ~ +105 above the lagoon floor). Full-forward
+    // stick climbs the trochoidal flank: char_z ~ 2*f, char_y rising from
+    // (spawn ground + 56) toward summit ground + 56 (summit ground ~ -256 +
+    // troch + 448). Telemetry is print-only; QA judges the renders.
+    strobe ^= 1;
+    step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, (1u << 22), strobe));
+    step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    for (int f = 0; f < 20; ++f) {
+        strobe ^= 1;
+        step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, 0, strobe));
+    }
+    c = step_one_frame(top, fb_pixels.data(), neutral_pkt());
+    capture("dune_000_spawn", c);
+    for (int f = 1; f <= 240; ++f) {
+        strobe ^= 1;
+        c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 0, 128, 128, 0, 0, strobe));
+        if (f == 40 || f == 80 || f == 120 || f == 160 || f == 200 || f == 240) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "dune_%03d_%s", f, (f == 240) ? "summit" : "climb");
+            capture(buf, c);
+        }
+    }
+
+    // Scenario perfect_crest: L2 held (byte 0xFF in btn_word[7:0]; hardware
+    // l2_held = byte > 0x20) climbs mon_rise_cnt +1/tick past 192, arming the
+    // L2-ramp-lip perfect alternate (perfect_sim). Stick stays neutral so the
+    // surfer remains grounded at spawn. Frame 201: X tap (bit 21) with L2
+    // still held -> rising edge while grounded && perfect_sim -> vy = 18<<4 =
+    // 288, perfect_jump = 1. Airborne timeline: rise 144 ticks (grav 2);
+    // echo ring (shockwave_r = 32, land_x/z = apex pos) + 24-tick hang fire
+    // ~tick 145 (grav 1); big-jump fall (grav 1) lands ~tick 350-360 with
+    // landing ripple (air_ticks >= 18); ring decays +0x14/tick (~30 ticks per
+    // fire). Capture numbers count ticks after the X tap frame.
+    strobe ^= 1;
+    step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, (1u << 22), strobe));
+    for (int f = 0; f < 20; ++f) {
+        strobe ^= 1;
+        step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, 0, strobe));
+    }
+    for (int f = 0; f < 200; ++f) {
+        strobe ^= 1;
+        step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 0, 0, strobe, 0xFF));
+    }
+    // Frame 201: X tap with L2 still held; no earlier frame sets bit 21.
+    strobe ^= 1;
+    step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 0, (1u << 21), strobe, 0xFF));
+    for (int f = 1; f <= 420; ++f) {
+        strobe ^= 1;
+        c = step_one_frame(top, fb_pixels.data(), pack_gamepad_raw(128, 128, 128, 128, 8, 0, strobe));
+        const char* tag = nullptr;
+        if (f == 10 || f == 60) tag = "rise";
+        else if (f == 120) tag = "preapex";
+        else if (f == 146) tag = "echo";
+        else if (f == 160) tag = "hang_ring";
+        else if (f == 250) tag = "fall";
+        else if (f == 358) tag = "landing";
+        else if (f == 385) tag = "landing_ring";
+        else if (f == 420) tag = "settled";
+        if (tag) {
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "crest_%03d_%s", f, tag);
+            capture(buf, c);
         }
     }
 

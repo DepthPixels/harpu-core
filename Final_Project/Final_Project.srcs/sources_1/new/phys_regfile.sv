@@ -24,13 +24,20 @@ module phys_regfile (
     output logic [3:0] cam_yaw_frac,
     output logic signed [15:0] fish_x,
     output logic signed [15:0] fish_z,
-    output logic [7:0] fish_yaw
+    output logic [7:0] fish_yaw,
+    output logic [7:0] orb_r,
+    output logic relic_en,
+    output logic signed [15:0] relic_x,
+    output logic signed [15:0] relic_y,
+    output logic signed [15:0] relic_z
 );
 
 logic strobe_d1, strobe_d2;
 wire strobe = strobe_d1 ^ strobe_d2;
 
 assign boost_fov = flags[1];
+assign relic_en = flags[2];
+assign orb_r = flags[15:8];
 
 always_ff @(posedge clk) begin
     if (rst) begin
@@ -76,6 +83,9 @@ always_ff @(posedge clk) begin
         fish_x <= 16'd0;
         fish_z <= 16'd0;
         fish_yaw <= 8'd0;
+        relic_x <= 16'sd0;
+        relic_y <= 16'sh0166;
+        relic_z <= 16'sh0480;
     end else if (strobe) begin
         phys_override_en <= 1'b1;
         case (phys_ctrl[3:0])
@@ -128,6 +138,13 @@ always_ff @(posedge clk) begin
             4'd9: begin
                 fish_x <= signed'(phys_data[31:16]);
                 fish_z <= signed'(phys_data[15:0]);
+            end
+            4'd10: begin
+                relic_x <= signed'(phys_data[31:16]);
+                relic_z <= signed'(phys_data[15:0]);
+            end
+            4'd11: begin
+                relic_y <= signed'(phys_data[15:0]);
             end
         endcase
     end

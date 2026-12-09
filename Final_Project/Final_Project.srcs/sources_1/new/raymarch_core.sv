@@ -55,6 +55,11 @@ module raymarch_core (
     input  logic        [3:0] cam_roll_frac = 4'd0,
     input  logic        [3:0] cam_yaw_frac = 4'd0,
     input  logic [1:0] debug_view_mode,
+    input  logic [7:0] orb_r = 8'd112,
+    input  logic       relic_en = 1'b1,
+    input  logic signed [15:0] relic_x = 16'sd0,
+    input  logic signed [15:0] relic_y = 16'sh0166,
+    input  logic signed [15:0] relic_z = 16'sh0480,
     input logic signed [15:0] fish_x = 16'sd0,
     input logic signed [15:0] fish_z = 16'sd0,
     input logic [7:0] fish_yaw = 8'd0,
@@ -268,9 +273,9 @@ module raymarch_core (
 
     // Constants
     localparam logic signed [15:0] ray_t_min = 16'sh0100;
-    localparam logic signed [15:0] ray_t_max = 16'sh1800;
+    localparam logic signed [15:0] ray_t_max = 16'sh6000;
     localparam logic signed [15:0] NORM_EPS = 16'sh0004;
-    localparam logic [15:0] MAX_STEP_CNT = 16'sd64;
+    localparam logic [15:0] MAX_STEP_CNT = 16'sd96;
 
     // Marching Slots
     logic [8:0]  slot_render_x [0:15]; // Screen Coords
@@ -747,7 +752,12 @@ module raymarch_core (
         .char_roll(char_roll),
         .fish_x(fish_x),
         .fish_z(fish_z),
-        .fish_yaw(fish_yaw)
+        .fish_yaw(fish_yaw),
+        .orb_r(orb_r),
+        .relic_en(relic_en),
+        .relic_x(relic_x),
+        .relic_y(relic_y),
+        .relic_z(relic_z)
     );
 
     // Normalizer Instantiation
