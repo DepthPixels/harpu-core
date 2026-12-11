@@ -435,7 +435,7 @@ module raymarch_core (
                 if (sdf_dist < hit_thresh_comb && sdf_mat_id_out == 4'd1 && !slot_underwater[ray_tag_out] && (sdf_dist < 16'sh0000))
                     next_ray_t <= slot_ray_t[issue_ptr_next] + 16'sh0020;
                 else
-                    next_ray_t <= slot_ray_t[issue_ptr_next] + ((sdf_dist > 16'sh4000) ? 16'sh1000 : (sdf_dist >>> 2));
+                    next_ray_t <= slot_ray_t[issue_ptr_next] + ((sdf_dist > 16'sh2000) ? 16'sh0800 : (sdf_dist >>> 2));
             end else begin
                 next_ray_t <= slot_ray_t[issue_ptr_next];
             end
@@ -606,7 +606,7 @@ module raymarch_core (
                             slot_active[ray_tag_out] <= 1'b0;
                         end else begin
                             logic signed [15:0] m_step;
-                            m_step = (sdf_dist > 16'sh4000) ? 16'sh1000 : (sdf_dist >>> 2);
+                            m_step = (sdf_dist > 16'sh2000) ? 16'sh0800 : (sdf_dist >>> 2);
                             slot_ray_t[ray_tag_out]    <= slot_ray_t[ray_tag_out] + m_step;
                             slot_step_cnt[ray_tag_out] <= slot_step_cnt[ray_tag_out] + 16'd1;
                         end

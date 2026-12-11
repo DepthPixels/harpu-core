@@ -523,11 +523,11 @@ module sdf_scene(
     always_comb begin
         logic [3:0] bx_s, by_s, bz_s;
         bx_s = pos_x_in[14:11] + 4'd8;
-        by_s = pos_y_in[11:8] + 4'd8;
+        by_s = pos_y_in[14:11] + 4'd8;
         bz_s = pos_z_in[14:11] + 4'd8;
         bin_bram_addr = {by_s, bz_s, bx_s};
         in_arena_c0 = (pos_x_in >= -16'sh4000 && pos_x_in < 16'sh4000 &&
-                       pos_y_in >= -16'sh0800 && pos_y_in < 16'sh0800 &&
+                       pos_y_in >= -16'sh4000 && pos_y_in < 16'sh4000 &&
                        pos_z_in >= -16'sh4000 && pos_z_in < 16'sh4000);
     end
 

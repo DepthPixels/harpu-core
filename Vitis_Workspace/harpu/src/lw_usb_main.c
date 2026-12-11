@@ -545,8 +545,8 @@ static void register_prim_bins(u8 id, u16 x, u16 y, u16 z, u16 r, u8 shape) {
 	int rz = (shape == 3) ? (sr >> 1) : sr;
 	u8 bx0 = clamp15(((sx - rx) >> 11) + 8);
 	u8 bx1 = clamp15(((sx + rx) >> 11) + 8);
-	u8 by0 = clamp15(((sy - ry) >> 8) + 8);
-	u8 by1 = clamp15(((sy + ry) >> 8) + 8);
+	u8 by0 = clamp15(((sy - ry) >> 11) + 8);
+	u8 by1 = clamp15(((sy + ry) >> 11) + 8);
 	u8 bz0 = clamp15(((sz - rz) >> 11) + 8);
 	u8 bz1 = clamp15(((sz + rz) >> 11) + 8);
 	u32 by, bz, bx;
