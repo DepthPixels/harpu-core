@@ -88,3 +88,5 @@ set_property -dict { PACKAGE_PIN R16   IOSTANDARD TMDS_33  } [get_ports {hdmi_tm
 set_property -dict { PACKAGE_PIN R14   IOSTANDARD TMDS_33  } [get_ports {hdmi_tmds_data_p[2]}]
 
 
+set_property PACKAGE_PIN B13 IOSTANDARD LVCMOS33 [get_ports left_audio_out]
+set_property PACKAGE_PIN B14 IOSTANDARD LVCMOS33 [get_ports right_audio_out]

@@ -26,7 +26,9 @@ module harpu_top (
     output logic [7:0] hex_segA,
     output logic [3:0] hex_gridA,
     output logic [7:0] hex_segB,
-    output logic [3:0] hex_gridB
+    output logic [3:0] hex_gridB,
+    output logic       left_audio_out,
+    output logic       right_audio_out
 );
     
     // Internal Clocks & Resets
@@ -221,6 +223,9 @@ module harpu_top (
     logic ctrl_boost_fov;
     logic phys_boost_fov;
     logic mux_boost_fov;
+    logic phys_grounded;
+    logic mux_grounded;
+    logic audio_pdm;
     logic [7:0] phys_orb_r, mux_orb_r;
     logic phys_relic_en, mux_relic_en;
     logic signed [15:0] phys_relic_x, phys_relic_y, phys_relic_z;
@@ -257,6 +262,7 @@ module harpu_top (
         .anim_phase(phys_anim_phase),
         .debug_view_mode(phys_debug_view_mode),
         .boost_fov(phys_boost_fov),
+        .grounded(phys_grounded),
         .fish_x(phys_fish_x),
         .fish_z(phys_fish_z),
         .fish_yaw(phys_fish_yaw),
@@ -418,6 +424,7 @@ module harpu_top (
         mux_anim_phase <= phys_override_en ? phys_anim_phase : anim_phase;
         mux_debug_view_mode <= phys_override_en ? phys_debug_view_mode : debug_view_mode;
         mux_boost_fov <= phys_override_en ? phys_boost_fov : ctrl_boost_fov;
+        mux_grounded <= phys_override_en ? phys_grounded : 1'b0;
         
         mux_fish_x <= phys_override_en ? phys_fish_x : 16'sd0;
         mux_fish_z <= phys_override_en ? phys_fish_z : 16'sd0;
@@ -490,4 +497,19 @@ module harpu_top (
         .cos_out(mux_char_cos_yaw)
     );
 
+    audio audio_inst (
+        .clk            (Clk),
+        .reset          (reset_ah),
+        .carve_en       (carve_en),
+        .sphere_material(sphere_material),
+        .control_mode   (control_mode),
+        .grounded       (mux_grounded),
+        .boost_fov      (mux_boost_fov),
+        .mon_wet        (mux_mon_wet),
+        .pdm_out        (audio_pdm)
+    );
+
+    assign left_audio_out  = audio_pdm;
+    assign right_audio_out = audio_pdm;
+    
 endmodule

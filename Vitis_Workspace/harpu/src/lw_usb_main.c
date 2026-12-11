@@ -698,7 +698,8 @@ int main() {
 				}
 				prev_cross = cross;
 				prev_wall_ride = wall_ride;
-				flags = (u32)wall_ride | ((u32)nitro_active << 1) | ((u32)perfect_jump << 2);
+				flags = (u32)wall_ride | ((u32)nitro_active << 1) | ((u32)perfect_jump << 2)
+				      | ((u32)grounded << 3);
 
 				// Unclimbable Zone 0 basin walls (no teleporting from outside Zone 0)
 				if (prev_char_z < 4352 && abs((int16_t)prev_char_x) <= 8192) {
