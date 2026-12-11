@@ -571,21 +571,31 @@ module sphere_shader (
         r_sky        = 8'((32'(st4_ray_dir_x) * 32'(st4_ray_dir_y)) >>> 7);
         spiral_phase = {st4_ray_dir_x[6:0], 1'b0} + r_sky - {st4_ray_dir_y[6:0], 1'b0} + anim_slow8;
         s5a_cloud_a  = 8'd0;
-        if (st4_ray_dir_y > 16'sh0028) begin
-            stroke_v = triangle(spiral_phase);
-            taper_v  = triangle(st4_ray_dir_x[7:0] + st4_ray_dir_y[7:0] + 8'd40);
-            thresh_v = 8'd114 - (taper_v >> 4);
-            if (stroke_v > thresh_v) begin
-                stroke_a    = clamp($signed({8'd0, (stroke_v - thresh_v)}) <<< 4, 0, 200);
-                y_fade_a    = clamp((st4_ray_dir_y - 16'sh0028) <<< 2, 0, 200);
+        if (st4_ray_dir_y > 16'sh0020) begin
+            logic [7:0] wisp_v, cloud_mix;
+            stroke_v  = triangle(spiral_phase);
+            wisp_v    = triangle({st4_ray_dir_x[5:0], 2'b0} + {st4_ray_dir_y[6:0], 1'b0} - (anim_slow8 >> 1));
+            cloud_mix = (stroke_v >> 1) + (stroke_v >> 2) + (wisp_v >> 2);
+            taper_v   = triangle(st4_ray_dir_x[7:0] + st4_ray_dir_y[7:0] + 8'd40);
+            thresh_v  = 8'd92 - (taper_v >> 4);
+            if (cloud_mix > thresh_v) begin
+                stroke_a    = clamp($signed({8'd0, (cloud_mix - thresh_v)}) <<< 3, 0, 210);
+                y_fade_a    = clamp((st4_ray_dir_y - 16'sh0020) <<< 2, 0, 210);
                 s5a_cloud_a = (stroke_a < y_fade_a) ? stroke_a : y_fade_a;
             end
         end
 
         // Cliff rim & mist height
         az            = st4_ray_dir_x[8:1] ^ 8'h80;
-        s5a_far_h     = 8'd0;
-        s5a_near_h    = 1'b0;
+        begin
+            logic [7:0] far_m1, far_m2, mesa_raw, near_cap;
+            far_m1     = triangle(st4_ray_dir_x[8:1] + 8'd24) >> 3;
+            far_m2     = triangle({st4_ray_dir_x[6:0], 1'b0} + 8'd90) >> 4;
+            s5a_far_h  = (st4_ray_dir_y >= 16'sh0000) ? (8'd4 + far_m1 + far_m2) : 8'd0;
+            mesa_raw   = triangle((st4_ray_dir_x[8:1] ^ 8'h55) + 8'd60) >> 3;
+            near_cap   = (mesa_raw > 8'd10) ? 8'd10 : mesa_raw;
+            s5a_near_h = (st4_ray_dir_y >= 16'sh0000) && (st4_ray_dir_y < $signed({8'd0, near_cap}));
+        end
         mist_off      = triangle(az + anim_slow8) >> 4;
         s5a_mist_halo = clamp((st4_ray_dir_y - $signed({8'd0, mist_off})) <<< 3, 0, 255);
 
@@ -694,13 +704,13 @@ module sphere_shader (
         if (st5a_hit == 1'b0) begin
             // Priority order: Cliffs/Obelisk > Crisp Sun > Soft Sun Aura > Paint-Stroke Clouds > Base Sky
             if (st5a_near_h) begin
-                r_base = lerp8(8'd255, 8'd202, st5a_mist_halo);
-                g_base = lerp8(8'd224, 8'd126, st5a_mist_halo);
-                b_base = lerp8(8'd165, 8'd96,  st5a_mist_halo);
-            end else if (st5a_ray_dir_y < $signed({8'd0, st5a_far_h})) begin
-                r_base = lerp8(8'd255, 8'd228, st5a_mist_halo);
-                g_base = lerp8(8'd224, 8'd154, st5a_mist_halo);
-                b_base = lerp8(8'd165, 8'd114, st5a_mist_halo);
+                r_base = lerp8(8'd235, 8'd178, st5a_mist_halo);
+                g_base = lerp8(8'd185, 8'd114, st5a_mist_halo);
+                b_base = lerp8(8'd135, 8'd88,  st5a_mist_halo);
+            end else if (st5a_ray_dir_y >= 16'sh0000 && st5a_ray_dir_y < $signed({8'd0, st5a_far_h})) begin
+                r_base = lerp8(8'd220, 8'd156, st5a_mist_halo);
+                g_base = lerp8(8'd196, 8'd142, st5a_mist_halo);
+                b_base = lerp8(8'd168, 8'd148, st5a_mist_halo);
             end else if (st5a_dot > 16'sh00F4) begin
                 r_base = 8'd255;
                 g_base = 8'd252;
@@ -917,8 +927,8 @@ module sphere_shader (
     // Stage 6 (Combinational): AO Modulation + Specular Add & Clamp
     //
 
-    localparam FOG_START = 16'sh2000;
-    localparam FOG_END   = 16'sh6000;
+    localparam FOG_START = 16'sh1400;
+    localparam FOG_END   = 16'sh5400;
 
     logic [7:0] r_final, g_final, b_final;
     logic [7:0] fog;
@@ -947,11 +957,17 @@ module sphere_shader (
     end
 
     logic [7:0] uw_alpha_6a;
+    logic signed [15:0] surf_sheen_6a, surf_glint_6a;
     always_comb begin
         logic [7:0] grazing_fresnel_6a;
+        logic signed [15:0] surf_slope_6a;
         fog = (st5_ray_t <= FOG_START) ? 8'd0 : (st5_ray_t >= FOG_END) ? 8'd255 : $unsigned(8'((st5_ray_t - FOG_START) >>> 6));
         grazing_fresnel_6a = 8'd255 - clamp($signed(abs(st5_ray_dir_y)), 0, 255);
         uw_alpha_6a = clamp(16'sd64 + 16'(st5_water_depth >> 1) + 16'(grazing_fresnel_6a >> 2), 0, 235);
+        surf_slope_6a = (st5_mat_id == 4'd3) ? ($signed({{8{wgx_pipe[6][7]}}, wgx_pipe[6]}) + $signed({{8{wgz_pipe[6][7]}}, wgz_pipe[6]})) : 16'sd0;
+        surf_sheen_6a = (surf_slope_6a > 16'sd0) ? surf_slope_6a : 16'sd0;
+        surf_glint_6a = (surf_slope_6a > 16'sd64) ? ((surf_slope_6a - 16'sd64) <<< 1) : 16'sd0;
+        if (surf_glint_6a > 16'sd96) surf_glint_6a = 16'sd96;
 
         r_sum = 9'((17'(st5_r_base) * 17'(st5_ao)) >> 8) + 9'(st5_specular);
         g_sum = 9'((17'(st5_g_base) * 17'(st5_ao)) >> 8) + 9'(st5_specular);
@@ -965,6 +981,7 @@ module sphere_shader (
     logic       st6a_hit, st6a_underwater, st6a_in_shadow;
     logic [7:0] st6a_red, st6a_green, st6a_blue, st6a_fog, st6a_uw_alpha;
     logic [3:0] st6a_mat_id;
+    logic signed [15:0] st6a_surf_sheen, st6a_surf_glint;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
@@ -977,6 +994,8 @@ module sphere_shader (
             st6a_mat_id      <= 4'd0;
             st6a_uw_alpha    <= 8'd0;
             st6a_in_shadow   <= 1'b0;
+            st6a_surf_sheen  <= 16'sd0;
+            st6a_surf_glint  <= 16'sd0;
         end else begin
             st6a_hit         <= st5_hit;
             st6a_red         <= (st5_hit == 1'b0) ? st5_r_base : red;
@@ -987,6 +1006,8 @@ module sphere_shader (
             st6a_mat_id      <= st5_mat_id;
             st6a_uw_alpha    <= uw_alpha_6a;
             st6a_in_shadow   <= st5_in_shadow;
+            st6a_surf_sheen  <= surf_sheen_6a;
+            st6a_surf_glint  <= surf_glint_6a;
         end
     end
 
@@ -1000,17 +1021,13 @@ module sphere_shader (
         blue_6b  = st6a_blue;
 
         if (st6a_hit && st6a_underwater) begin
-            underwater_r = lerp8(st6a_red,   8'd10,  st6a_uw_alpha);
-            underwater_g = lerp8(st6a_green, 8'd132, st6a_uw_alpha);
-            underwater_b = lerp8(st6a_blue,  8'd102, st6a_uw_alpha);
+            underwater_r = st6a_uw_alpha[7] ? (st6a_uw_alpha[6] ? ((st6a_red >> 2) + 8'd8) : ((st6a_red >> 1) + 8'd5)) : ((st6a_red >> 1) + (st6a_red >> 2) + 8'd3);
+            underwater_g = st6a_uw_alpha[7] ? (st6a_uw_alpha[6] ? ((st6a_green >> 2) + 8'd99) : ((st6a_green >> 1) + 8'd66)) : ((st6a_green >> 1) + (st6a_green >> 2) + 8'd33);
+            underwater_b = st6a_uw_alpha[7] ? (st6a_uw_alpha[6] ? ((st6a_blue >> 2) + 8'd76) : ((st6a_blue >> 1) + 8'd51)) : ((st6a_blue >> 1) + (st6a_blue >> 2) + 8'd25);
 
-            surf_slope = (st6a_mat_id == 4'd3) ? ($signed({{8{wgx_pipe[7][7]}}, wgx_pipe[7]}) + $signed({{8{wgz_pipe[7][7]}}, wgz_pipe[7]})) : 16'sd0;
-            surf_sheen = (surf_slope > 16'sd0) ? surf_slope : 16'sd0;
-            surf_glint = (surf_slope > 16'sd64) ? ((surf_slope - 16'sd64) <<< 1) : 16'sd0;
-            if (surf_glint > 16'sd96) surf_glint = 16'sd96;
-            red_6b   = clamp($signed({8'd0, underwater_r}) + (surf_sheen >>> 3) + surf_glint, 0, 255);
-            green_6b = clamp($signed({8'd0, underwater_g}) + (surf_sheen >>> 2) + surf_glint, 0, 255);
-            blue_6b  = clamp($signed({8'd0, underwater_b}) + (surf_sheen >>> 3) + surf_glint, 0, 255);
+            red_6b   = clamp($signed({8'd0, underwater_r}) + (st6a_surf_sheen >>> 3) + st6a_surf_glint, 0, 255);
+            green_6b = clamp($signed({8'd0, underwater_g}) + (st6a_surf_sheen >>> 2) + st6a_surf_glint, 0, 255);
+            blue_6b  = clamp($signed({8'd0, underwater_b}) + (st6a_surf_sheen >>> 3) + st6a_surf_glint, 0, 255);
             case (wfoam_pipe[7])
                 2'd1: begin
                     red_6b   = 8'(({2'd0, red_6b}   + {1'd0, red_6b,   1'b0} + 10'd240) >> 2);

@@ -20,6 +20,7 @@ module color_mapper (
     input  logic [3:0] ability_bits,
     input  logic [2:0] flow_combo,
     input  logic [1:0] flow_status,
+    input  logic [5:0] flow_bar = 6'd0,
     
     // BRAM Port B Read Interface
     output logic [16:0] address_b,
@@ -122,6 +123,7 @@ module color_mapper (
     logic [3:0] stab_abil, sync_abil;
     logic [2:0] stab_combo, sync_combo;
     logic [1:0] stab_fstat, sync_fstat;
+    logic [5:0] stab_fbar, sync_fbar;
     logic[ 1:0] stab_mode, sync_mode;
     logic [1:0] stab_mat, sync_mat;
     always_ff @(posedge pixel_clk) begin
@@ -141,6 +143,8 @@ module color_mapper (
         sync_combo <= stab_combo;
         stab_fstat <= flow_status;
         sync_fstat <= stab_fstat;
+        stab_fbar  <= flow_bar;
+        sync_fbar  <= stab_fbar;
     end
     
     //Conversion for FPS into Decimal
@@ -350,7 +354,7 @@ module color_mapper (
     localparam logic [9:0] CMB_W  = 10'd136;
     localparam logic [9:0] CMB_H  = 10'd72;
 
-    logic        cmb_show, cmb_inner, cmb_box, cmb_bar, cmb_text_px, cmb_on, cmb_row0, cmb_row1, cmb_row2;
+    logic        cmb_show, cmb_inner, cmb_box, cmb_bar, cmb_text_px, cmb_on, cmb_row0, cmb_row1, cmb_row2, cmb_pbar_bg, cmb_pbar_fill;
     logic [9:0]  cmb_rel_x, cmb_rel_y, cmb_txt_x, cmb_r1_y, cmb_r2_y;
     logic [3:0]  cmb_char_idx, cmb_font_row;
     logic [2:0]  cmb_font_col;
@@ -369,7 +373,9 @@ module color_mapper (
     assign cmb_row0     = (cmb_rel_y < 10'd32);
     assign cmb_row1     = (cmb_rel_y >= 10'd36) && (cmb_rel_y < 10'd52);
     assign cmb_row2     = (cmb_rel_y >= 10'd54) && (cmb_rel_y < 10'd70);
-    assign cmb_text_px  = cmb_inner && (cmb_rel_x >= 10'd8) && (cmb_row0 || cmb_row1 || cmb_row2);
+    assign cmb_pbar_bg  = cmb_inner && cmb_row2 && (sync_fstat == 2'd0) && (cmb_rel_x >= 10'd8) && (cmb_txt_x < 10'd126) && (cmb_r2_y >= 10'd3) && (cmb_r2_y < 10'd11);
+    assign cmb_pbar_fill = cmb_pbar_bg && (cmb_txt_x < {3'd0, sync_fbar, 1'b0});
+    assign cmb_text_px  = cmb_inner && (cmb_rel_x >= 10'd8) && (cmb_row0 || cmb_row1 || (cmb_row2 && sync_fstat != 2'd0));
     assign cmb_char_idx = cmb_row0 ? {1'b0, cmb_txt_x[6:4]} : cmb_txt_x[6:3];
     assign cmb_font_row = cmb_row0 ? cmb_rel_y[4:1] : (cmb_row1 ? cmb_r1_y[3:0] : cmb_r2_y[3:0]);
     assign cmb_font_col = cmb_row0 ? cmb_txt_x[3:1] : cmb_txt_x[2:0];
@@ -545,6 +551,10 @@ module color_mapper (
                 {red, green, blue} = 16'hFEA0;
             end else if (cmb_bar && hud_en) begin
                 {red, green, blue} = cmb_accent_rgb;
+            end else if (cmb_pbar_fill && hud_en) begin
+                {red, green, blue} = cmb_accent_rgb;
+            end else if (cmb_pbar_bg && hud_en) begin
+                {red, green, blue} = 16'h2104;
             end else if (cmb_on && hud_en) begin
                 {red, green, blue} = cmb_row0 ? cmb_accent_rgb : ((sync_fstat == 2'd3) ? 16'hF800 : 16'hFFFF);
             end else if (cmb_inner && hud_en) begin

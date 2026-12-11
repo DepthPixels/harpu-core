@@ -34,6 +34,7 @@ module phys_regfile (
     output logic        [3:0]  ability_bits,
     output logic        [2:0]  flow_combo,
     output logic        [1:0]  flow_status,
+    output logic        [5:0]  flow_bar,
     output logic [7:0] anim_slow,
     output logic signed [7:0] char_pitch,
     output logic signed [7:0] char_roll,
@@ -112,6 +113,7 @@ always_ff @(posedge clk) begin
         ability_bits <= 4'd0;
         flow_combo   <= 3'd0;
         flow_status  <= 2'd0;
+        flow_bar     <= 6'd0;
         anim_slow <= 8'd0;
         char_pitch <= 8'd0;
         char_roll <= 8'd0;
@@ -182,7 +184,8 @@ always_ff @(posedge clk) begin
                 relic_z <= signed'(phys_data[15:0]);
             end
             4'd11: begin
-                relic_y <= signed'(phys_data[15:0]);
+                relic_y  <= signed'(phys_data[15:0]);
+                flow_bar <= phys_data[21:16];
             end
             4'd12: begin
                 wave_phase <= phys_data[8:0];

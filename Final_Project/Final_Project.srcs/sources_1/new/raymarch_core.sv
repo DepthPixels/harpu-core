@@ -77,6 +77,7 @@ module raymarch_core (
     input logic signed [15:0] fish_x = 16'sd0,
     input logic signed [15:0] fish_z = 16'sd0,
     input logic [7:0] fish_yaw = 8'd0,
+    input logic [3:0] gates_cleared = 4'd0,
 
     output logic [16:0] fb_addr,
     output logic [15:0] fb_din,
@@ -638,7 +639,11 @@ module raymarch_core (
                         // Wait for Normalizer to return
                     end
                     S_AO: begin
-                        // FPS Guard (early retire): if slot_ray_t[tag] > 16'sh0480, retire immediately from S_AO
+                        slot_sh_t[ray_tag_out]     <= 16'sh0020;
+                        slot_sh_px[ray_tag_out]    <= sat16(32'(slot_hit_x[ray_tag_out]) + (32'(slot_norm_x[ray_tag_out]) >>> 4) + (32'(light_dir_x) >>> 3));
+                        slot_sh_py[ray_tag_out]    <= sat16(32'(slot_hit_y[ray_tag_out]) + (32'(slot_norm_y[ray_tag_out]) >>> 4) + (32'(light_dir_y) >>> 3));
+                        slot_sh_pz[ray_tag_out]    <= sat16(32'(slot_hit_z[ray_tag_out]) + (32'(slot_norm_z[ray_tag_out]) >>> 4) + (32'(light_dir_z) >>> 3));
+                        slot_sh_steps[ray_tag_out] <= 4'd0;
                         if (slot_ray_t[ray_tag_out] > 16'sh0800) begin
                             pipe_we <= 1'b1;
                             pipe_hit <= 1'b1;
@@ -648,11 +653,6 @@ module raymarch_core (
                             slot_active[ray_tag_out] <= 1'b0;
                         end else begin
                             slot_ao[ray_tag_out] <= (slot_mat_id[ray_tag_out] == 3'd1 || slot_mat_id[ray_tag_out] == 3'd2 || slot_mat_id[ray_tag_out] == 3'd3) ? 9'd256 : (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0080) ? 9'd256 : (9'd128 + {2'b0, sdf_dist[6:0]});
-                            slot_sh_t[ray_tag_out]     <= 16'sh0020;
-                            slot_sh_px[ray_tag_out]    <= sat16(32'(slot_hit_x[ray_tag_out]) + (32'(slot_norm_x[ray_tag_out]) >>> 4) + (32'(light_dir_x) >>> 3));
-                            slot_sh_py[ray_tag_out]    <= sat16(32'(slot_hit_y[ray_tag_out]) + (32'(slot_norm_y[ray_tag_out]) >>> 4) + (32'(light_dir_y) >>> 3));
-                            slot_sh_pz[ray_tag_out]    <= sat16(32'(slot_hit_z[ray_tag_out]) + (32'(slot_norm_z[ray_tag_out]) >>> 4) + (32'(light_dir_z) >>> 3));
-                            slot_sh_steps[ray_tag_out] <= 4'd0;
                             slot_state[ray_tag_out]    <= S_SHADOW;
                         end
                         pipe_mat_id <= slot_mat_id[ray_tag_out];
@@ -828,7 +828,8 @@ module raymarch_core (
         .relic_en(relic_en),
         .relic_x(relic_x),
         .relic_y(relic_y),
-        .relic_z(relic_z)
+        .relic_z(relic_z),
+        .gates_cleared(gates_cleared)
     );
 
     // Normalizer Instantiation

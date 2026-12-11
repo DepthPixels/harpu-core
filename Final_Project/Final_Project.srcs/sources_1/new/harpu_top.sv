@@ -236,6 +236,8 @@ module harpu_top (
     logic [3:0] phys_ability_bits, mux_ability_bits;
     logic [2:0] phys_flow_combo, mux_flow_combo;
     logic [1:0] phys_flow_status, mux_flow_status;
+    logic [5:0] phys_flow_bar, mux_flow_bar;
+    logic [3:0] phys_gates_cleared, mux_gates_cleared;
     logic [1:0] phys_debug_view_mode;
     logic ctrl_boost_fov;
     logic phys_boost_fov;
@@ -296,6 +298,8 @@ module harpu_top (
         .ability_bits(phys_ability_bits),
         .flow_combo(phys_flow_combo),
         .flow_status(phys_flow_status),
+        .flow_bar(phys_flow_bar),
+        .gates_cleared(phys_gates_cleared),
         .debug_view_mode(phys_debug_view_mode),
         .boost_fov(phys_boost_fov),
         .grounded(phys_grounded),
@@ -387,7 +391,8 @@ module harpu_top (
         .relic_en(mux_relic_en),
         .relic_x(mux_relic_x),
         .relic_y(mux_relic_y),
-        .relic_z(mux_relic_z)
+        .relic_z(mux_relic_z),
+        .gates_cleared(mux_gates_cleared)
     );
 
     carve_controller carve_controller_inst (
@@ -477,6 +482,8 @@ module harpu_top (
         mux_ability_bits <= phys_override_en ? phys_ability_bits : 4'd0;
         mux_flow_combo   <= phys_override_en ? phys_flow_combo  : 3'd0;
         mux_flow_status  <= phys_override_en ? phys_flow_status : 2'd0;
+        mux_flow_bar     <= phys_override_en ? phys_flow_bar    : 6'd0;
+        mux_gates_cleared <= phys_override_en ? phys_gates_cleared : 4'd0;
         mux_orb_r <= phys_override_en ? phys_orb_r : 8'd96;
         mux_relic_en <= phys_override_en ? phys_relic_en : 1'b1;
         mux_relic_x <= phys_override_en ? phys_relic_x : 16'sd0;
@@ -530,6 +537,7 @@ module harpu_top (
         .ability_bits(mux_ability_bits),
         .flow_combo(mux_flow_combo),
         .flow_status(mux_flow_status),
+        .flow_bar(mux_flow_bar),
         .fps_in(fps_display),
         .control_mode(control_mode),
         .mode_in(surface_mode),
