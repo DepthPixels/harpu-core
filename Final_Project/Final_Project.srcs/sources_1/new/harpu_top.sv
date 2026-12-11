@@ -243,6 +243,8 @@ module harpu_top (
     logic phys_boost_fov;
     logic mux_boost_fov;
     logic phys_grounded;
+    logic phys_score_up, phys_score_dn;
+    logic mux_score_up, mux_score_dn;
     logic mux_grounded;
     logic audio_pdm;
     logic [7:0] phys_orb_r, mux_orb_r;
@@ -303,6 +305,8 @@ module harpu_top (
         .debug_view_mode(phys_debug_view_mode),
         .boost_fov(phys_boost_fov),
         .grounded(phys_grounded),
+        .score_up(phys_score_up),
+        .score_dn(phys_score_dn),
         .fish_x(phys_fish_x),
         .fish_z(phys_fish_z),
         .fish_yaw(phys_fish_yaw),
@@ -497,6 +501,8 @@ module harpu_top (
         mux_debug_view_mode <= phys_override_en ? phys_debug_view_mode : debug_view_mode;
         mux_boost_fov <= phys_override_en ? phys_boost_fov : ctrl_boost_fov;
         mux_grounded <= phys_override_en ? phys_grounded : 1'b0;
+        mux_score_up <= phys_override_en ? phys_score_up : 1'b0;
+        mux_score_dn <= phys_override_en ? phys_score_dn : 1'b0;
         
         mux_fish_x <= phys_override_en ? phys_fish_x : 16'sd0;
         mux_fish_z <= phys_override_en ? phys_fish_z : 16'sd0;
@@ -584,6 +590,8 @@ module harpu_top (
         .grounded       (mux_grounded),
         .boost_fov      (mux_boost_fov),
         .mon_wet        (mux_mon_wet),
+        .score_up       (mux_score_up),
+        .score_dn       (mux_score_dn),
         .pdm_out        (audio_pdm)
     );
 

@@ -122,6 +122,10 @@ static u8 flow_status_ticks = 0;
 static u16 air_spin_accum = 0;
 static u8 wipeout_ticks = 0;
 static u8 prev_options = 0;
+static u8 score_up_ev = 0, score_dn_ev = 0;
+static u8 score_sfx_cd = 0;
+static u16 score_pts_ref = 0;
+static u8 score_combo_ref = 0;
 
 static const u16 FLOW_CAP[6] = {100, 100, 160, 240, 340, 460};
 static void add_flow_pts(u16 pts) {
@@ -1310,8 +1314,25 @@ int main() {
 				prev_cross = cross;
 				prev_r1 = r1_btn;
 				u8 speed_fov = (nitro_active || (mini_turbo_ticks > 0) || (slingshot_ticks > 0) || (char_speed >= 165) || (flow_combo >= 2 && char_speed >= 140)) ? 1 : 0;
+				score_up_ev = 0;
+				score_dn_ev = 0;
+				if (flow_combo > score_combo_ref) {
+					score_up_ev = 1;
+					score_pts_ref = flow_pts;
+				} else if (flow_combo < score_combo_ref) {
+					score_dn_ev = 1;
+					score_pts_ref = flow_pts;
+				} else if (flow_pts >= score_pts_ref) {
+					score_pts_ref = flow_pts;
+				} else if ((score_pts_ref - flow_pts) >= 40 && score_sfx_cd == 0) {
+					score_dn_ev = 1;
+					score_pts_ref = flow_pts;
+					score_sfx_cd = 40;
+				}
+				if (score_sfx_cd) score_sfx_cd--;
+				score_combo_ref = flow_combo;
 				flags = (u32)wall_ride | ((u32)speed_fov << 1) | ((u32)perfect_jump << 2)
-				      | ((u32)grounded << 3);
+				      | ((u32)grounded << 3) | ((u32)score_up_ev << 4) | ((u32)score_dn_ev << 5);
 
 				// Unclimbable Zone 0 side/south basin walls
 				if (prev_char_z < 4352 && abs((int16_t)prev_char_x) <= 8192) {

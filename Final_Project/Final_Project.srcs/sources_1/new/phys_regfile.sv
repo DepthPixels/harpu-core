@@ -14,6 +14,7 @@ module phys_regfile (
     output logic [15:0] shockwave_r, water_radius,
     output logic [15:0] flags,
     output logic grounded,
+    output logic score_up, score_dn,
     output logic [3:0] gates_cleared,
     output logic [1:0] debug_view_mode,
     output logic [7:0] anim_phase,
@@ -58,6 +59,8 @@ assign boost_fov = flags[1];
 assign relic_en = flags[2];
 assign orb_r = flags[15:8];
 assign grounded = flags[3];
+assign score_up = flags[4];
+assign score_dn = flags[5];
 
 always_ff @(posedge clk) begin
     if (rst) begin

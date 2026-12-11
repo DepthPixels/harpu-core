@@ -20,7 +20,9 @@
 //////////////////////////////////////////////////////////////////////////////////
 
 
-module audio (
+module audio #(
+    parameter logic [13:0] TICK_DIV = 14'd12499
+) (
     input  logic clk,
     input  logic reset,
     input  logic carve_en,
@@ -30,6 +32,8 @@ module audio (
     input  logic boost_fov,
     input  logic [7:0] char_speed,
     input  logic [7:0] mon_wet,
+    input  logic score_up,
+    input  logic score_dn,
     output logic pdm_out
     //add more triggers here
 );
@@ -38,7 +42,8 @@ module audio (
     localparam logic [11:0] DIG_START  = 12'd0,    DIG_LEN  = 12'd1200;
     localparam logic [11:0] JUMP_START = 12'd1200, JUMP_LEN = 12'd900;
     localparam logic [11:0] LAND_START = 12'd2100, LAND_LEN = 12'd1300;
-    localparam logic [11:0] SURF_START = 12'd3400, SURF_LEN = 12'd640;
+    localparam logic [11:0] SCORE_UP_START = 12'd3400, SCORE_UP_LEN = 12'd340;
+    localparam logic [11:0] SCORE_DN_START = 12'd3740, SCORE_DN_LEN = 12'd340;
 
 //
 logic [13:0] tick_ct;
@@ -49,7 +54,7 @@ logic [13:0] tick_ct;
         if (reset) begin
             tick_ct <= 14'd0;
             tick_8k <= 1'b0;
-        end else if (tick_ct == 14'd12499) begin
+        end else if (tick_ct == TICK_DIV) begin
             tick_ct <= 14'd0;
             tick_8k <= 1'b1;
         end else begin
@@ -60,6 +65,7 @@ logic [13:0] tick_ct;
 
     //trigger code
     logic carve_en_d, grounded_d, boost_d;
+    logic score_up_d, score_dn_d;
     logic [1:0] mat_d, mode_d;
     logic [7:0] mon_wet_d;
 
@@ -73,6 +79,8 @@ logic [13:0] tick_ct;
             mat_d      <= 2'b00;
             mode_d     <= 2'b00;
             mon_wet_d  <= 8'd0;
+            score_up_d <= 1'b0;
+            score_dn_d <= 1'b0;
         end else if (tick_8k) begin
             carve_en_d <= carve_en;
             grounded_d <= grounded;
@@ -80,10 +88,13 @@ logic [13:0] tick_ct;
             mat_d      <= sphere_material;
             mode_d     <= control_mode;
             mon_wet_d  <= mon_wet;
+            score_up_d <= score_up;
+            score_dn_d <= score_dn;
         end
     end
     
-    logic ev_jump, ev_land, ev_boost, ev_carve, ev_mat, ev_mode, trig;
+    logic ev_jump, ev_land, ev_boost, ev_carve, ev_mat, ev_mode;
+    logic ev_score_up, ev_score_dn, trig;
     
     logic [9:0] air_ticks; //For Jumping vs landing audio
 
@@ -99,25 +110,32 @@ logic [13:0] tick_ct;
     assign ev_jump = grounded_d & ~grounded; //Jumped
     assign ev_land = ~grounded_d & grounded & (air_ticks > 10'd8); //landed
     assign ev_boost = boost_fov & ~boost_d; 
+    assign ev_score_up = score_up & ~score_up_d;
+    assign ev_score_dn = score_dn & ~score_dn_d;
     
     assign ev_carve = (carve_en & ~carve_en_d) ||
                       ((mon_wet > 8'd8) && (mon_wet_d <= 8'd8));
     assign ev_mat   = (sphere_material != mat_d);
     assign ev_mode  = (control_mode != mode_d);
     
-    assign trig = ev_jump | ev_land | ev_boost | ev_carve | ev_mat | ev_mode;
+    assign trig = ev_jump | ev_land | ev_score_up | ev_score_dn
+                | ev_boost | ev_carve | ev_mat | ev_mode;
     
     logic [11:0] sel_start, sel_len; //Sound clip selector
 
     always_comb begin
         if (ev_jump)              sel_start = JUMP_START;   //assign flags for jump, land etc
         else if (ev_land)         sel_start = LAND_START;
+        else if (ev_score_up)     sel_start = SCORE_UP_START;
+        else if (ev_score_dn)     sel_start = SCORE_DN_START;
         else if (ev_boost)        sel_start = JUMP_START;
         else                      sel_start = DIG_START;
 
         case (sel_start)
             JUMP_START: sel_len = JUMP_LEN;
             LAND_START: sel_len = LAND_LEN;
+            SCORE_UP_START: sel_len = SCORE_UP_LEN;
+            SCORE_DN_START: sel_len = SCORE_DN_LEN;
             default:    sel_len = DIG_LEN;
         endcase
     end
