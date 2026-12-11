@@ -29,3 +29,8 @@ description: >-
   G:\Xilinx\Vivado\2022.2\bin\vivado.bat -mode batch -source Final_Project/report_all_failing.tcl
   ```
 * Inspect `Final_Project/failing_paths_100.rpt` and group by source/destination register prefix to target the worst combinational chains first.
+* Summarize failing paths with the persisted parser (no hand parsing):
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .agents/skills/harpu-build-verify/scripts/parse_failing_paths.ps1
+  ```
+  Defaults to `Final_Project/failing_paths_100.rpt` (override with `-Path <rpt>`). Prints `TOTAL_PATHS_PARSED`, top-15 worst individual paths (`slack ns L<levels> src -> dst`), and top-12 `src -> dst` register groups with worst slack.

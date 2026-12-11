@@ -8,7 +8,7 @@ set_property incremental_checkpoint {} [get_runs synth_1]
 set_property auto_incremental_checkpoint 0 [get_runs synth_1]
 
 reset_run synth_1
-launch_runs synth_1 -jobs 8
+launch_runs synth_1 -jobs 4
 wait_on_run synth_1
 if {[get_property PROGRESS [get_runs synth_1]] != "100%"} {
     puts "ERROR: Synthesis failed!"
@@ -16,7 +16,7 @@ if {[get_property PROGRESS [get_runs synth_1]] != "100%"} {
 }
 
 reset_run impl_1
-launch_runs impl_1 -to_step write_bitstream -jobs 8
+launch_runs impl_1 -to_step write_bitstream -jobs 4
 wait_on_run impl_1
 if {[get_property PROGRESS [get_runs impl_1]] != "100%"} {
     puts "ERROR: Implementation / Bitstream failed!"

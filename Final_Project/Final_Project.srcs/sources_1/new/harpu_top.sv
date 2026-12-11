@@ -217,6 +217,23 @@ module harpu_top (
     logic [7:0] phys_cam_yaw, phys_cam_pitch, phys_cam_roll;
     logic signed [15:0] phys_land_x, phys_land_z, phys_shockwave_r, phys_water_radius;
     logic [7:0] phys_mon_rise, phys_mon_wet, phys_anim_phase;
+    logic [8:0] phys_wave_phase;
+    logic [2:0] phys_crest_h0, phys_crest_h1, phys_crest_h2;
+    logic [3:0] phys_wave_ext;
+    logic [3:0] mux_wave_ext;
+    logic [1:0] phys_wave_ext_id;
+    logic [1:0] mux_wave_ext_id;
+    logic signed [15:0] phys_ramp_x, phys_ramp_z, mux_ramp_x, mux_ramp_z;
+    logic        [7:0]  phys_ramp_h, mux_ramp_h;
+    logic        [2:0]  phys_ramp_dir, mux_ramp_dir;
+    logic signed [15:0] phys_arc_x, phys_arc_z, mux_arc_x, mux_arc_z;
+    logic        [7:0]  phys_arc_depth, mux_arc_depth;
+    logic        [2:0]  phys_arc_dir, mux_arc_dir;
+    logic        [2:0]  phys_prompt_id, mux_prompt_id;
+    logic [5:0] phys_boost_bar, mux_boost_bar;
+    logic [3:0] phys_ability_bits, mux_ability_bits;
+    logic [2:0] phys_flow_combo, mux_flow_combo;
+    logic [1:0] phys_flow_status, mux_flow_status;
     logic [1:0] phys_debug_view_mode;
     logic ctrl_boost_fov;
     logic phys_boost_fov;
@@ -255,6 +272,25 @@ module harpu_top (
         .mon_rise(phys_mon_rise),
         .mon_wet(phys_mon_wet),
         .anim_phase(phys_anim_phase),
+        .wave_phase(phys_wave_phase),
+        .crest_h0(phys_crest_h0),
+        .crest_h1(phys_crest_h1),
+        .crest_h2(phys_crest_h2),
+        .wave_ext(phys_wave_ext),
+        .wave_ext_id(phys_wave_ext_id),
+        .ramp_x(phys_ramp_x),
+        .ramp_z(phys_ramp_z),
+        .ramp_h(phys_ramp_h),
+        .ramp_dir(phys_ramp_dir),
+        .arc_x(phys_arc_x),
+        .arc_z(phys_arc_z),
+        .arc_depth(phys_arc_depth),
+        .arc_dir(phys_arc_dir),
+        .prompt_id(phys_prompt_id),
+        .boost_bar(phys_boost_bar),
+        .ability_bits(phys_ability_bits),
+        .flow_combo(phys_flow_combo),
+        .flow_status(phys_flow_status),
         .debug_view_mode(phys_debug_view_mode),
         .boost_fov(phys_boost_fov),
         .fish_x(phys_fish_x),
@@ -321,6 +357,20 @@ module harpu_top (
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
         .anim_phase(mux_anim_phase),
+        .wave_phase(phys_wave_phase),
+        .crest_h0(phys_crest_h0),
+        .crest_h1(phys_crest_h1),
+        .crest_h2(phys_crest_h2),
+        .wave_ext(mux_wave_ext),
+        .wave_ext_id(mux_wave_ext_id),
+        .ramp_x(mux_ramp_x),
+        .ramp_z(mux_ramp_z),
+        .ramp_h(mux_ramp_h),
+        .ramp_dir(mux_ramp_dir),
+        .arc_x(mux_arc_x),
+        .arc_z(mux_arc_z),
+        .arc_depth(mux_arc_depth),
+        .arc_dir(mux_arc_dir),
         .debug_view_mode(mux_debug_view_mode),
         .boost_fov(mux_boost_fov),
         .water_radius(mux_water_radius),
@@ -406,6 +456,21 @@ module harpu_top (
         mux_land_z <= phys_override_en ? phys_land_z : land_z;
         mux_shockwave_r <= phys_override_en ? phys_shockwave_r : shockwave_r;
         mux_water_radius <= phys_override_en ? phys_water_radius : 16'sh0500;
+        mux_wave_ext <= phys_override_en ? phys_wave_ext : 4'd0;
+        mux_wave_ext_id <= phys_override_en ? phys_wave_ext_id : 2'd3;
+        mux_ramp_x    <= phys_override_en ? phys_ramp_x    : 16'sd0;
+        mux_ramp_z    <= phys_override_en ? phys_ramp_z    : 16'sd0;
+        mux_ramp_h    <= phys_override_en ? phys_ramp_h    : 8'd0;
+        mux_ramp_dir  <= phys_override_en ? phys_ramp_dir  : 3'd2;
+        mux_arc_x     <= phys_override_en ? phys_arc_x     : 16'sd0;
+        mux_arc_z     <= phys_override_en ? phys_arc_z     : 16'sd0;
+        mux_arc_depth <= phys_override_en ? phys_arc_depth : 8'd0;
+        mux_arc_dir   <= phys_override_en ? phys_arc_dir   : 3'd2;
+        mux_prompt_id <= phys_override_en ? phys_prompt_id : 3'd0;
+        mux_boost_bar    <= phys_override_en ? phys_boost_bar    : 6'd63;
+        mux_ability_bits <= phys_override_en ? phys_ability_bits : 4'd0;
+        mux_flow_combo   <= phys_override_en ? phys_flow_combo  : 3'd0;
+        mux_flow_status  <= phys_override_en ? phys_flow_status : 2'd0;
         mux_orb_r <= phys_override_en ? phys_orb_r : 8'd96;
         mux_relic_en <= phys_override_en ? phys_relic_en : 1'b1;
         mux_relic_x <= phys_override_en ? phys_relic_x : 16'sd0;
@@ -453,6 +518,11 @@ module harpu_top (
         .tool_id(tool_shape),
         .carve_radius(carve_radius),
         .hud_en(1'b1),
+        .prompt_id(mux_prompt_id),
+        .boost_bar(mux_boost_bar),
+        .ability_bits(mux_ability_bits),
+        .flow_combo(mux_flow_combo),
+        .flow_status(mux_flow_status),
         .fps_in(fps_display),
         .control_mode(control_mode),
         .mode_in(surface_mode),

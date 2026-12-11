@@ -16,6 +16,23 @@ module phys_regfile (
     output logic [3:0] gates_cleared,
     output logic [1:0] debug_view_mode,
     output logic [7:0] anim_phase,
+    output logic [8:0] wave_phase,
+    output logic [2:0] crest_h0, crest_h1, crest_h2,
+    output logic [3:0] wave_ext,
+    output logic [1:0] wave_ext_id,
+    output logic signed [15:0] ramp_x,
+    output logic signed [15:0] ramp_z,
+    output logic        [7:0]  ramp_h,
+    output logic        [2:0]  ramp_dir,
+    output logic signed [15:0] arc_x,
+    output logic signed [15:0] arc_z,
+    output logic        [7:0]  arc_depth,
+    output logic        [2:0]  arc_dir,
+    output logic        [2:0]  prompt_id,
+    output logic        [5:0]  boost_bar,
+    output logic        [3:0]  ability_bits,
+    output logic        [2:0]  flow_combo,
+    output logic        [1:0]  flow_status,
     output logic [7:0] anim_slow,
     output logic signed [7:0] char_pitch,
     output logic signed [7:0] char_roll,
@@ -74,6 +91,25 @@ always_ff @(posedge clk) begin
         gates_cleared <= 4'd0;
         debug_view_mode <= 2'd0;
         anim_phase <= 8'd0;
+        wave_phase <= 9'd0;
+        crest_h0 <= 3'd0;
+        crest_h1 <= 3'd0;
+        crest_h2 <= 3'd0;
+        wave_ext <= 4'd0;
+        wave_ext_id <= 2'd3;
+        ramp_x    <= 16'sd0;
+        ramp_z    <= 16'sd0;
+        ramp_h    <= 8'd0;
+        ramp_dir  <= 3'd2;
+        arc_x     <= 16'sd0;
+        arc_z     <= 16'sd0;
+        arc_depth <= 8'd0;
+        arc_dir   <= 3'd2;
+        prompt_id <= 3'd0;
+        boost_bar    <= 6'd63;
+        ability_bits <= 4'd0;
+        flow_combo   <= 3'd0;
+        flow_status  <= 2'd0;
         anim_slow <= 8'd0;
         char_pitch <= 8'd0;
         char_roll <= 8'd0;
@@ -145,6 +181,33 @@ always_ff @(posedge clk) begin
             end
             4'd11: begin
                 relic_y <= signed'(phys_data[15:0]);
+            end
+            4'd12: begin
+                wave_phase <= phys_data[8:0];
+                crest_h0   <= phys_data[11:9];
+                crest_h1   <= phys_data[14:12];
+                crest_h2   <= phys_data[17:15];
+                wave_ext   <= phys_data[21:18];
+                wave_ext_id <= phys_data[23:22];
+                arc_dir     <= phys_data[26:24];
+                flow_combo  <= phys_data[29:27];
+                flow_status <= phys_data[31:30];
+            end
+            4'd13: begin
+                ramp_x <= signed'(phys_data[31:16]);
+                ramp_z <= signed'(phys_data[15:0]);
+            end
+            4'd14: begin
+                ramp_h    <= phys_data[7:0];
+                ramp_dir  <= phys_data[10:8];
+                arc_depth <= phys_data[18:11];
+                prompt_id <= phys_data[21:19];
+                boost_bar    <= phys_data[27:22];
+                ability_bits <= phys_data[31:28];
+            end
+            4'd15: begin
+                arc_x <= signed'(phys_data[31:16]);
+                arc_z <= signed'(phys_data[15:0]);
             end
         endcase
     end

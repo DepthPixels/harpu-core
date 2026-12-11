@@ -15,6 +15,11 @@ module color_mapper (
     input logic [1:0] control_mode,
     input logic [1:0] tool_id,mode_in,material_in,
     input logic hud_en,
+    input logic [2:0] prompt_id,
+    input  logic [5:0] boost_bar,
+    input  logic [3:0] ability_bits,
+    input  logic [2:0] flow_combo,
+    input  logic [1:0] flow_status,
     
     // BRAM Port B Read Interface
     output logic [16:0] address_b,
@@ -112,6 +117,11 @@ module color_mapper (
     //HUD Overlay
     parameter int num_char = 8; //Edit for bigger bounds - set to 8 as initial
     logic [7:0] stab_fps, sync_fps;
+    logic [2:0] stab_prompt, sync_prompt;
+    logic [5:0] stab_boost, sync_boost;
+    logic [3:0] stab_abil, sync_abil;
+    logic [2:0] stab_combo, sync_combo;
+    logic [1:0] stab_fstat, sync_fstat;
     logic[ 1:0] stab_mode, sync_mode;
     logic [1:0] stab_mat, sync_mat;
     always_ff @(posedge pixel_clk) begin
@@ -121,6 +131,16 @@ module color_mapper (
         sync_mode <= stab_mode;
         stab_mat <= material_in;
         sync_mat <= stab_mat;
+        stab_prompt <= prompt_id;
+        sync_prompt <= stab_prompt;
+        stab_boost <= boost_bar;
+        sync_boost <= stab_boost;
+        stab_abil <= ability_bits;
+        sync_abil <= stab_abil;
+        stab_combo <= flow_combo;
+        sync_combo <= stab_combo;
+        stab_fstat <= flow_status;
+        sync_fstat <= stab_fstat;
     end
     
     //Conversion for FPS into Decimal
@@ -201,14 +221,261 @@ module color_mapper (
     assign hud_char_idx  = hud_rel_x[5:3];
     assign hud_col       = hud_rel_x[2:0];
     assign hud_row       = hud_rel_y[3:0];
-    assign hud_font_addr = {carr[hud_char_idx], hud_row};
+    localparam logic [9:0] PRM_X0 = 10'd240;
+    localparam logic [9:0] PRM_Y0 = 10'd408;
+    localparam logic [9:0] PRM_W  = 10'd160;
+    localparam logic [9:0] PRM_H  = 10'd16;
+
+    logic        prm_inner, prm_box, prm_on;
+    logic [9:0]  prm_rel_x, prm_rel_y;
+    logic [4:0]  prm_char_idx;
+    logic [6:0]  prm_char;
+
+    assign prm_inner    = (sync_prompt != 3'd0) && (drawX >= PRM_X0) && (drawX < (PRM_X0 + PRM_W)) && (drawY >= PRM_Y0) && (drawY < (PRM_Y0 + PRM_H));
+    assign prm_box      = (sync_prompt != 3'd0) && (drawX >= (PRM_X0 - 10'd4)) && (drawX < (PRM_X0 + PRM_W + 10'd4)) && (drawY >= (PRM_Y0 - 10'd4)) && (drawY < (PRM_Y0 + PRM_H + 10'd4));
+    assign prm_rel_x    = drawX - PRM_X0;
+    assign prm_rel_y    = drawY - PRM_Y0;
+
+    logic        boost_border, boost_inner, boost_fill;
+    logic [9:0]  boost_px;
+    assign boost_border = (drawX >= 10'd470) && (drawX < 10'd602) && (drawY >= 10'd438) && (drawY < 10'd452);
+    assign boost_inner  = (drawX >= 10'd472) && (drawX < 10'd600) && (drawY >= 10'd440) && (drawY < 10'd450);
+    assign boost_px     = drawX - 10'd472;
+    assign boost_fill   = boost_inner && (boost_px < {3'd0, sync_boost, 1'b0});
+
+    logic        ab_top, ab_left, ab_right, ab_bot, ab_any, ab_active_px;
+    logic [9:0]  dx_t, dy_t, dx_l, dy_l, dx_r, dy_r, dx_b, dy_b;
+    assign dx_t = (drawX > 10'd536) ? (drawX - 10'd536) : (10'd536 - drawX);
+    assign dy_t = (drawY > 10'd394) ? (drawY - 10'd394) : (10'd394 - drawY);
+    assign dx_l = (drawX > 10'd516) ? (drawX - 10'd516) : (10'd516 - drawX);
+    assign dy_l = (drawY > 10'd410) ? (drawY - 10'd410) : (10'd410 - drawY);
+    assign dx_r = (drawX > 10'd556) ? (drawX - 10'd556) : (10'd556 - drawX);
+    assign dy_r = (drawY > 10'd410) ? (drawY - 10'd410) : (10'd410 - drawY);
+    assign dx_b = (drawX > 10'd536) ? (drawX - 10'd536) : (10'd536 - drawX);
+    assign dy_b = (drawY > 10'd426) ? (drawY - 10'd426) : (10'd426 - drawY);
+
+    assign ab_top   = ((dx_t + dy_t) <= 10'd10);
+    assign ab_left  = ((dx_l + dy_l) <= 10'd10);
+    assign ab_right = ((dx_r + dy_r) <= 10'd10);
+    assign ab_bot   = ((dx_b + dy_b) <= 10'd10);
+    assign ab_any   = ab_top || ab_left || ab_right || ab_bot;
+    assign ab_active_px = (ab_top && sync_abil[1]) || (ab_left && sync_abil[3]) || (ab_right && sync_abil[2]) || (ab_bot && sync_abil[0]);
+
+    logic ab_label_on;
+    always_comb begin
+        logic [9:0] lx, ly;
+        ab_label_on = 1'b0;
+        lx = 10'd0;
+        ly = 10'd0;
+        if (drawX >= 10'd533 && drawX < 10'd540 && drawY >= 10'd392 && drawY < 10'd397) begin
+            lx = drawX - 10'd533; ly = drawY - 10'd392;
+            case (ly[2:0])
+                3'd0: ab_label_on = (lx == 10'd0 || lx == 10'd4 || lx == 10'd5 || lx == 10'd6);
+                3'd1: ab_label_on = (lx == 10'd0 || lx == 10'd6);
+                3'd2: ab_label_on = (lx == 10'd0 || lx == 10'd4 || lx == 10'd5 || lx == 10'd6);
+                3'd3: ab_label_on = (lx == 10'd0 || lx == 10'd4);
+                3'd4: ab_label_on = (lx == 10'd0 || lx == 10'd1 || lx == 10'd2 || lx == 10'd4 || lx == 10'd5 || lx == 10'd6);
+                default: ab_label_on = 1'b0;
+            endcase
+        end else if (drawX >= 10'd513 && drawX < 10'd520 && drawY >= 10'd408 && drawY < 10'd413) begin
+            lx = drawX - 10'd513; ly = drawY - 10'd408;
+            case (ly[2:0])
+                3'd0: ab_label_on = (lx == 10'd0 || lx == 10'd1 || lx == 10'd2 || lx == 10'd5);
+                3'd1: ab_label_on = (lx == 10'd0 || lx == 10'd2 || lx == 10'd4 || lx == 10'd5);
+                3'd2: ab_label_on = (lx == 10'd0 || lx == 10'd1 || lx == 10'd2 || lx == 10'd5);
+                3'd3: ab_label_on = (lx == 10'd0 || lx == 10'd1 || lx == 10'd5);
+                3'd4: ab_label_on = (lx == 10'd0 || lx == 10'd2 || lx == 10'd4 || lx == 10'd5 || lx == 10'd6);
+                default: ab_label_on = 1'b0;
+            endcase
+        end else if (drawX >= 10'd553 && drawX < 10'd560 && drawY >= 10'd408 && drawY < 10'd413) begin
+            lx = drawX - 10'd553; ly = drawY - 10'd408;
+            case (ly[2:0])
+                3'd0: ab_label_on = (lx == 10'd0 || lx == 10'd1 || lx == 10'd2 || lx == 10'd4 || lx == 10'd5 || lx == 10'd6);
+                3'd1: ab_label_on = (lx == 10'd0 || lx == 10'd2 || lx == 10'd6);
+                3'd2: ab_label_on = (lx == 10'd0 || lx == 10'd1 || lx == 10'd2 || lx == 10'd4 || lx == 10'd5 || lx == 10'd6);
+                3'd3: ab_label_on = (lx == 10'd0 || lx == 10'd1 || lx == 10'd4);
+                3'd4: ab_label_on = (lx == 10'd0 || lx == 10'd2 || lx == 10'd4 || lx == 10'd5 || lx == 10'd6);
+                default: ab_label_on = 1'b0;
+            endcase
+        end else if (drawX >= 10'd533 && drawX < 10'd540 && drawY >= 10'd424 && drawY < 10'd429) begin
+            lx = drawX - 10'd533; ly = drawY - 10'd424;
+            case (ly[2:0])
+                3'd0: ab_label_on = (lx == 10'd3);
+                3'd1: ab_label_on = (lx == 10'd2 || lx == 10'd4);
+                3'd2: ab_label_on = (lx == 10'd1 || lx == 10'd5);
+                3'd3: ab_label_on = (lx == 10'd0 || lx == 10'd6);
+                3'd4: ab_label_on = (lx <= 10'd6);
+                default: ab_label_on = 1'b0;
+            endcase
+        end
+    end
+    assign prm_char_idx = prm_rel_x[7:3];
+
+    always_comb begin
+        prm_char = 7'h20;
+        case (sync_prompt)
+            3'd1: case (prm_char_idx)
+                5'd0:  prm_char = 7'h48; 5'd1:  prm_char = 7'h4F; 5'd2:  prm_char = 7'h4C; 5'd3:  prm_char = 7'h44;
+                5'd5:  prm_char = 7'h4C; 5'd6:  prm_char = 7'h32; 5'd8:  prm_char = 7'h2D;
+                5'd10: prm_char = 7'h57; 5'd11: prm_char = 7'h41; 5'd12: prm_char = 7'h56; 5'd13: prm_char = 7'h45;
+                5'd15: prm_char = 7'h52; 5'd16: prm_char = 7'h41; 5'd17: prm_char = 7'h4D; 5'd18: prm_char = 7'h50;
+                default: prm_char = 7'h20;
+            endcase
+            3'd2: case (prm_char_idx)
+                5'd0:  prm_char = 7'h50; 5'd1:  prm_char = 7'h52; 5'd2:  prm_char = 7'h45; 5'd3:  prm_char = 7'h53; 5'd4: prm_char = 7'h53;
+                5'd6:  prm_char = 7'h58; 5'd8:  prm_char = 7'h2D;
+                5'd10: prm_char = 7'h43; 5'd11: prm_char = 7'h52; 5'd12: prm_char = 7'h45; 5'd13: prm_char = 7'h53; 5'd14: prm_char = 7'h54;
+                5'd16: prm_char = 7'h4A; 5'd17: prm_char = 7'h55; 5'd18: prm_char = 7'h4D; 5'd19: prm_char = 7'h50;
+                default: prm_char = 7'h20;
+            endcase
+            3'd3: case (prm_char_idx)
+                5'd0:  prm_char = 7'h48; 5'd1:  prm_char = 7'h4F; 5'd2:  prm_char = 7'h4C; 5'd3:  prm_char = 7'h44;
+                5'd5:  prm_char = 7'h52; 5'd6:  prm_char = 7'h32; 5'd8:  prm_char = 7'h2D;
+                5'd10: prm_char = 7'h4C; 5'd11: prm_char = 7'h41; 5'd12: prm_char = 7'h4E; 5'd13: prm_char = 7'h44;
+                5'd15: prm_char = 7'h41; 5'd16: prm_char = 7'h52; 5'd17: prm_char = 7'h43;
+                default: prm_char = 7'h20;
+            endcase
+            3'd4: case (prm_char_idx)
+                5'd0:  prm_char = 7'h48; 5'd1:  prm_char = 7'h4F; 5'd2:  prm_char = 7'h4C; 5'd3:  prm_char = 7'h44;
+                5'd5:  prm_char = 7'h52; 5'd6:  prm_char = 7'h31; 5'd8:  prm_char = 7'h2D;
+                5'd10: prm_char = 7'h53; 5'd11: prm_char = 7'h55; 5'd12: prm_char = 7'h52; 5'd13: prm_char = 7'h46;
+                5'd15: prm_char = 7'h44; 5'd16: prm_char = 7'h52; 5'd17: prm_char = 7'h49; 5'd18: prm_char = 7'h46; 5'd19: prm_char = 7'h54;
+                default: prm_char = 7'h20;
+            endcase
+            default: prm_char = 7'h20;
+        endcase
+    end
+    localparam logic [9:0] CMB_X0 = 10'd484;
+    localparam logic [9:0] CMB_Y0 = 10'd136;
+    localparam logic [9:0] CMB_W  = 10'd136;
+    localparam logic [9:0] CMB_H  = 10'd72;
+
+    logic        cmb_show, cmb_inner, cmb_box, cmb_bar, cmb_text_px, cmb_on, cmb_row0, cmb_row1, cmb_row2;
+    logic [9:0]  cmb_rel_x, cmb_rel_y, cmb_txt_x, cmb_r1_y, cmb_r2_y;
+    logic [3:0]  cmb_char_idx, cmb_font_row;
+    logic [2:0]  cmb_font_col;
+    logic [6:0]  cmb_char;
+    logic [15:0] cmb_accent_rgb;
+
+    assign cmb_show     = (sync_combo != 3'd0) || (sync_fstat != 2'd0);
+    assign cmb_inner    = cmb_show && (drawX >= CMB_X0) && (drawX < (CMB_X0 + CMB_W)) && (drawY >= CMB_Y0) && (drawY < (CMB_Y0 + CMB_H));
+    assign cmb_box      = cmb_show && (drawX >= (CMB_X0 - 10'd3)) && (drawX < (CMB_X0 + CMB_W + 10'd3)) && (drawY >= (CMB_Y0 - 10'd3)) && (drawY < (CMB_Y0 + CMB_H + 10'd3));
+    assign cmb_rel_x    = drawX - CMB_X0;
+    assign cmb_rel_y    = drawY - CMB_Y0;
+    assign cmb_bar      = cmb_inner && (cmb_rel_x < 10'd4);
+    assign cmb_txt_x    = cmb_rel_x - 10'd8;
+    assign cmb_r1_y     = cmb_rel_y - 10'd36;
+    assign cmb_r2_y     = cmb_rel_y - 10'd54;
+    assign cmb_row0     = (cmb_rel_y < 10'd32);
+    assign cmb_row1     = (cmb_rel_y >= 10'd36) && (cmb_rel_y < 10'd52);
+    assign cmb_row2     = (cmb_rel_y >= 10'd54) && (cmb_rel_y < 10'd70);
+    assign cmb_text_px  = cmb_inner && (cmb_rel_x >= 10'd8) && (cmb_row0 || cmb_row1 || cmb_row2);
+    assign cmb_char_idx = cmb_row0 ? {1'b0, cmb_txt_x[6:4]} : cmb_txt_x[6:3];
+    assign cmb_font_row = cmb_row0 ? cmb_rel_y[4:1] : (cmb_row1 ? cmb_r1_y[3:0] : cmb_r2_y[3:0]);
+    assign cmb_font_col = cmb_row0 ? cmb_txt_x[3:1] : cmb_txt_x[2:0];
+
+    always_comb begin
+        if (sync_fstat == 2'd3) begin
+            cmb_accent_rgb = 16'hF800;
+        end else begin
+            case (sync_combo)
+                3'd5:    cmb_accent_rgb = 16'hFBE0;
+                3'd4:    cmb_accent_rgb = 16'hFC80;
+                3'd3:    cmb_accent_rgb = 16'hFFE0;
+                3'd2:    cmb_accent_rgb = 16'h47FE;
+                3'd1:    cmb_accent_rgb = 16'hA554;
+                default: cmb_accent_rgb = 16'hFEA0;
+            endcase
+        end
+    end
+
+    always_comb begin
+        cmb_char = 7'h20;
+        if (cmb_row0) begin
+            if (sync_fstat == 2'd3) begin
+                case (cmb_char_idx[2:0])
+                    3'd0: cmb_char = 7'h58;
+                    3'd2: cmb_char = 7'h57;
+                    3'd3: cmb_char = 7'h49;
+                    3'd4: cmb_char = 7'h50;
+                    3'd5: cmb_char = 7'h45;
+                    3'd6: cmb_char = 7'h21;
+                    default: cmb_char = 7'h20;
+                endcase
+            end else begin
+                case (sync_combo)
+                    3'd1: case (cmb_char_idx[2:0])
+                        3'd0: cmb_char = 7'h44; 3'd2: cmb_char = 7'h44; 3'd3: cmb_char = 7'h55; 3'd4: cmb_char = 7'h4C; 3'd5: cmb_char = 7'h4C;
+                        default: cmb_char = 7'h20;
+                    endcase
+                    3'd2: case (cmb_char_idx[2:0])
+                        3'd0: cmb_char = 7'h43; 3'd2: cmb_char = 7'h43; 3'd3: cmb_char = 7'h52; 3'd4: cmb_char = 7'h45; 3'd5: cmb_char = 7'h53; 3'd6: cmb_char = 7'h54;
+                        default: cmb_char = 7'h20;
+                    endcase
+                    3'd3: case (cmb_char_idx[2:0])
+                        3'd0: cmb_char = 7'h42; 3'd2: cmb_char = 7'h42; 3'd3: cmb_char = 7'h52; 3'd4: cmb_char = 7'h55; 3'd5: cmb_char = 7'h54; 3'd6: cmb_char = 7'h41; 3'd7: cmb_char = 7'h4C;
+                        default: cmb_char = 7'h20;
+                    endcase
+                    3'd4: case (cmb_char_idx[2:0])
+                        3'd0: cmb_char = 7'h41; 3'd2: cmb_char = 7'h41; 3'd3: cmb_char = 7'h50; 3'd4: cmb_char = 7'h45; 3'd5: cmb_char = 7'h58;
+                        default: cmb_char = 7'h20;
+                    endcase
+                    3'd5: case (cmb_char_idx[2:0])
+                        3'd0: cmb_char = 7'h53; 3'd2: cmb_char = 7'h53; 3'd3: cmb_char = 7'h55; 3'd4: cmb_char = 7'h50; 3'd5: cmb_char = 7'h52; 3'd6: cmb_char = 7'h45; 3'd7: cmb_char = 7'h4D;
+                        default: cmb_char = 7'h20;
+                    endcase
+                    default: case (cmb_char_idx[2:0])
+                        3'd2: cmb_char = 7'h53; 3'd3: cmb_char = 7'h54; 3'd4: cmb_char = 7'h59; 3'd5: cmb_char = 7'h4C; 3'd6: cmb_char = 7'h45;
+                        default: cmb_char = 7'h20;
+                    endcase
+                endcase
+            end
+        end else if (cmb_row1) begin
+            case (cmb_char_idx)
+                4'd0: cmb_char = 7'h46;
+                4'd1: cmb_char = 7'h4C;
+                4'd2: cmb_char = 7'h4F;
+                4'd3: cmb_char = 7'h57;
+                4'd5: cmb_char = 7'h78;
+                4'd6: cmb_char = 7'h30 + {4'd0, sync_combo};
+                default: cmb_char = 7'h20;
+            endcase
+        end else if (cmb_row2) begin
+            if (sync_fstat == 2'd1) begin
+                case (cmb_char_idx)
+                    4'd0: cmb_char = 7'h2B; 4'd2: cmb_char = 7'h53; 4'd3: cmb_char = 7'h54; 4'd4: cmb_char = 7'h55; 4'd5: cmb_char = 7'h4E; 4'd6: cmb_char = 7'h54; 4'd7: cmb_char = 7'h21;
+                    default: cmb_char = 7'h20;
+                endcase
+            end else if (sync_fstat == 2'd2) begin
+                case (cmb_char_idx)
+                    4'd0: cmb_char = 7'h2B; 4'd2: cmb_char = 7'h43; 4'd3: cmb_char = 7'h4C; 4'd4: cmb_char = 7'h45; 4'd5: cmb_char = 7'h41; 4'd6: cmb_char = 7'h4E; 4'd7: cmb_char = 7'h21;
+                    default: cmb_char = 7'h20;
+                endcase
+            end else if (sync_fstat == 2'd3) begin
+                case (cmb_char_idx)
+                    4'd0: cmb_char = 7'h57; 4'd1: cmb_char = 7'h49; 4'd2: cmb_char = 7'h50; 4'd3: cmb_char = 7'h45; 4'd4: cmb_char = 7'h4F; 4'd5: cmb_char = 7'h55; 4'd6: cmb_char = 7'h54; 4'd7: cmb_char = 7'h21;
+                    default: cmb_char = 7'h20;
+                endcase
+            end else begin
+                case (cmb_char_idx)
+                    4'd0, 4'd1, 4'd2, 4'd3, 4'd4, 4'd5: cmb_char = 7'h2D;
+                    default: cmb_char = 7'h20;
+                endcase
+            end
+        end
+    end
+    assign hud_font_addr = prm_inner ? {prm_char, prm_rel_y[3:0]} :
+                           cmb_inner ? {cmb_char, cmb_font_row} :
+                                       {carr[hud_char_idx], hud_row};
 
     font_rom u_font (
         .addr(hud_font_addr),
         .data(hud_glyph)
     );
 
-    assign hud_on = hud_inner && hud_glyph[3'd7 - hud_col];
+    assign hud_on        = hud_inner && hud_glyph[3'd7 - hud_col];
+    assign prm_on        = prm_inner && hud_glyph[3'd7 - prm_rel_x[2:0]];
+    assign cmb_on        = cmb_text_px && hud_glyph[3'd7 - cmb_font_col];
 
     logic [4:0] r_fb, r_cur_fb, r_lb, r_cur_lb, r_out;
     logic [5:0] g_fb, g_cur_fb, g_lb, g_cur_lb, g_out;
@@ -270,6 +537,32 @@ module color_mapper (
                 {red, green, blue} = 16'hFFFF;
             end else if (hud_inner && hud_en) begin
                 {red, green, blue} = 16'h10C4;
+            end else if (prm_on && hud_en) begin
+                {red, green, blue} = 16'hFFFF;
+            end else if (prm_inner && hud_en) begin
+                {red, green, blue} = 16'h10C4;
+            end else if (prm_box && hud_en) begin
+                {red, green, blue} = 16'hFEA0;
+            end else if (cmb_bar && hud_en) begin
+                {red, green, blue} = cmb_accent_rgb;
+            end else if (cmb_on && hud_en) begin
+                {red, green, blue} = cmb_row0 ? cmb_accent_rgb : ((sync_fstat == 2'd3) ? 16'hF800 : 16'hFFFF);
+            end else if (cmb_inner && hud_en) begin
+                {red, green, blue} = 16'h0842;
+            end else if (cmb_box && hud_en) begin
+                {red, green, blue} = cmb_accent_rgb;
+            end else if (boost_fill && hud_en) begin
+                {red, green, blue} = sync_abil[0] ? 16'hFFFF : 16'h47FE;
+            end else if (boost_inner && hud_en) begin
+                {red, green, blue} = 16'h10C4;
+            end else if (boost_border && hud_en) begin
+                {red, green, blue} = 16'hFEA0;
+            end else if (ab_label_on && hud_en) begin
+                {red, green, blue} = ab_active_px ? 16'h0000 : 16'hFFFF;
+            end else if (ab_active_px && hud_en) begin
+                {red, green, blue} = 16'h47FE;
+            end else if (ab_any && hud_en) begin
+                {red, green, blue} = 16'h2146;
             end else begin
                 {red, green, blue} = bg_rgb;
             end

@@ -92,3 +92,7 @@ Desktop.ini
 !*.c
 !*.h
 !*.tcl
+
+# graphify
+graphify-out
+graphify-out/

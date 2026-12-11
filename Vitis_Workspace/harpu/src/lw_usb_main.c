@@ -46,7 +46,6 @@ static XGpio prim_data_gpio;
 static XGpio prim_ctrl_gpio;
 static XGpio phys_gpio;
 static volatile u32 *bin_ram = (volatile u32 *)XPAR_AXI_BRAM_CTRL_BIN_S_AXI_BASEADDR;
-static struct { u8 en; s16 x, y, z; u16 r; } shadow[64];
 static u8 next_prim_id;
 static u16 test_stamp_idx;
 static u8 wr_strobe;
@@ -97,8 +96,37 @@ static u8 arc_active = 0;
 static u8 z1_state = 0;
 static u8 slow_mo_ticks = 0;
 static u16 water_target = 0x0500;
-static s32 relic_x = 0, relic_y = 0x0300, relic_z = 0x2000;
+static s32 relic_x = 0, relic_y = 0x0240, relic_z = 0x1C00;
 static u8 last_on_feature = 0;
+static u8 wave_surf_active = 0;
+static s8 wave_surf_sx = 0, wave_surf_sz = 0;
+static s16 wave_surf_s32 = 0;
+static s16 wave_surf_l32 = 0;
+static s16 wave_surf_t0 = 256, wave_surf_t1 = 512;
+static u8 wave_ext = 0;
+static u8 wave_ext_id = 3;
+static u8 wave_ext_fp = 0;
+static u8 wave_ext_hold = 0;
+static u8 wave_surf_id = 3;
+static s32 ramp_x = 0, ramp_z = 0;
+static u8 ramp_h = 0, ramp_dir = 2;
+static s32 arc_x = 0, arc_z = 0;
+static u8 arc_depth = 0;
+static u8 arc_dir = 2;
+static uint8_t air_move_yaw = 0;
+static u8 flow_combo = 0;
+static u16 flow_timer = 0;
+static u8 flow_status_tx = 0;
+static u8 flow_status_ticks = 0;
+static u8 prompt_id = 0;
+static u8 slingshot_ticks = 0;
+static u8 drift_hint_ticks = 0;
+static u8 boost_bar_tx = 63;
+static u8 ability_bits_tx = 0;
+static u16 arc_hold_ticks = 0;
+static u8 stunt_type = 0;
+static u8 stunt_combo = 0;
+static s16 air_pitch_bias = 0;
 static s32 fish_x = 0, fish_z = 9216;
 static s16 last_fall_vy = 0;
 static u8 fish_yaw = 0;
@@ -108,6 +136,21 @@ static s16 fish_off_r = 640;
 static u8 fish_retime = 24;
 static u8 fish_wdiv = 3;
 static s16 fish_svx = 0, fish_svy = 0;
+
+static u16 wave_phase = 0;
+static u8 crest_h[3] = {0, 3, 6};
+static u8 lfsr = 0xAC;
+static u8 wp_prev[3] = {0xFF, 0xFF, 0xFF};
+static u8 crest_upd[3] = {0, 0, 0};
+static u8 anim_prev2 = 0;
+static u8 slow_div_tog = 0;
+static u8 anim_slow2 = 0;
+
+static u8 lfsr_step(void) {
+    u8 fb = (u8)(((lfsr >> 7) ^ (lfsr >> 5) ^ (lfsr >> 4) ^ (lfsr >> 3)) & 1);
+    lfsr = (u8)((lfsr << 1) | fb);
+    return lfsr;
+}
 
 static void phys_write_reg(u8 addr, u32 data) {
     XGpio_DiscreteWrite(&phys_gpio, 2, data);
@@ -131,9 +174,32 @@ static void phys_send_frame() {
     phys_write_reg(9, ((u32)(u16)fish_x << 16) | (u16)fish_z);
     phys_write_reg(10, ((u32)(u16)relic_x << 16) | (u16)relic_z);
     phys_write_reg(11, (u32)(u16)relic_y);
+    phys_write_reg(12, (u32)wave_phase | ((u32)(crest_h[0] & 7) << 9) | ((u32)(crest_h[1] & 7) << 12) | ((u32)(crest_h[2] & 7) << 15) | ((u32)(wave_ext & 0xF) << 18) | ((u32)(wave_ext_id & 3) << 22) | ((u32)(arc_dir & 7) << 24) | ((u32)(flow_combo & 7) << 27) | ((u32)(flow_status_tx & 3) << 30));
+    phys_write_reg(13, ((u32)(u16)ramp_x << 16) | (u16)ramp_z);
+    phys_write_reg(14, (u32)ramp_h | ((u32)(ramp_dir & 7) << 8) | ((u32)arc_depth << 11) | ((u32)(prompt_id & 7) << 19) | ((u32)(boost_bar_tx & 0x3F) << 22) | ((u32)(ability_bits_tx & 0xF) << 28));
+    phys_write_reg(15, ((u32)(u16)arc_x << 16) | (u16)arc_z);
 }
 
-static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t water_radius, int16_t *out_gx, int16_t *out_gz) {
+static uint8_t dir_to_yaw(int32_t dx, int32_t dz) {
+    int32_t ax = (dx < 0) ? -dx : dx;
+    int32_t az = (dz < 0) ? -dz : dz;
+    uint8_t a;
+    if (ax == 0 && az == 0) return 0;
+    if (az >= ax) a = (uint8_t)((ax * 32) / az);
+    else          a = (uint8_t)(64 - ((az * 32) / ax));
+    if (dx >= 0 && dz >= 0) return a;
+    if (dx >= 0 && dz <  0) return (uint8_t)(128 - a);
+    if (dx <  0 && dz <  0) return (uint8_t)(128 + a);
+    return (uint8_t)(256 - a);
+}
+
+static u8 yaw_to_dir8(uint8_t y) {
+    uint8_t oct = (uint8_t)(((uint16_t)y + 16) >> 5) & 7;
+    static const u8 map[8] = {2, 4, 0, 5, 3, 7, 1, 6};
+    return map[oct];
+}
+
+static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t water_radius, uint16_t wave_phase, uint8_t h0, uint8_t h1, uint8_t h2, uint8_t anim_slow2, int16_t *out_gx, int16_t *out_gz) {
     int16_t ax = (x < 0) ? -x : x;
     int16_t wz = z - 9216;
     int16_t az = (wz < 0) ? -wz : wz;
@@ -141,14 +207,14 @@ static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t w
     int16_t mn = (ax < az) ? ax : az;
     int16_t world_r = mx + (mn >> 1);
     int16_t depth = water_radius - world_r;
-    int16_t z_margin = z - 4352;
+    int16_t z_margin = z - 5632;
     if (z_margin < depth) depth = z_margin;
     int16_t wave_blend = (depth <= 0) ? 0 : (depth >= 512) ? 255 : (depth >> 1);
 
     uint8_t theta1   = (uint8_t)((x >> 3) + (z >> 4));
     uint8_t theta2   = (uint8_t)((z >> 2) - (x >> 2) - anim_phase);
     uint8_t theta_d2 = (uint8_t)((z >> 4) - (x >> 3));
-    uint8_t theta3   = (uint8_t)((x >> 2) + (z >> 2) + (anim_phase >> 1));
+    uint8_t theta3   = (uint8_t)((x >> 2) + (z >> 2) + anim_slow2);
 
     int16_t s1  = lut_sin(theta1);
     int16_t s2  = lut_sin(theta2);
@@ -169,13 +235,18 @@ static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t w
     int16_t azw = (zw < 0) ? -zw : zw;
     int16_t u = (zw < 0) ? ((azw >= 2048) ? 256 : (int16_t)(azw >> 3))
                          : ((azw >= 1536) ? 256 : (int16_t)((azw >> 3) + (azw >> 5) + (azw >> 7)));
-    if (u > 256) u = 256;
+		if (ax > 8448)
+		{
+			int16_t ax_ov = ax - 8448;
+			u += (ax_ov >= 512) ? 256 : (int16_t)(ax_ov >> 1);
+		}
+		if (u > 256) u = 256;
     int16_t u2 = (int16_t)(((int32_t)u * u) >> 8);
     int16_t bell = 256 - u2;
     int16_t b2 = (int16_t)(((int32_t)bell * bell) >> 8);
     int16_t dh = 0, gz_raw = 0;
-    if (b2 > 0 && ax < 8448) {
-        dh = (b2 << 1) + b2 + (b2 >> 1);
+    if (b2 > 0 && ax < 8960) {
+        dh = (b2 << 2);
         int16_t ub = (int16_t)(((int32_t)u * bell) >> 8);
         gz_raw = (zw < 0) ? (ub + (ub >> 1)) : -(ub << 1);
     }
@@ -195,38 +266,184 @@ static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t w
             int16_t sw_ub = (int16_t)(((int32_t)sw_u * sw_bell) >> 9);
             sw_gz = (sw_z < 0) ? sw_ub : -sw_ub;
         }
-    } else if (water_radius > 0x0600 && z > 5632 && (world_r + 512) < water_radius) {
-        int16_t ww_phase = (int16_t)((z - 6144 + ((int16_t)xt - 64) - ((int16_t)anim_phase << 3)) & 0x0FFF);
-        int16_t ww_z = ww_phase - 2048;
-        int16_t ww_az = (ww_z < 0) ? -ww_z : ww_z;
-        int16_t sw_u = (ww_az >= 512) ? 256 : (int16_t)(ww_az >> 1);
-        int16_t sw_u2 = (int16_t)(((int32_t)sw_u * sw_u) >> 8);
-        int16_t sw_bell = 256 - sw_u2;
-        int16_t sw_b2 = (int16_t)(((int32_t)sw_bell * sw_bell) >> 8);
-        if (sw_b2 > 0) {
-            sw_h = sw_b2 + (sw_b2 >> 2);
-            int16_t sw_ub = (int16_t)(((int32_t)sw_u * sw_bell) >> 9);
-            sw_gz = (ww_z < 0) ? sw_ub : -sw_ub;
-        }
     }
     int16_t wall_h = 0, wall_gx = 0, wall_gz = 0;
     if (z < 4352) {
         if (ax > 8192) {
             int16_t wx = ax - 8192;
             wall_h = (wx > 512) ? 2048 : (int16_t)(wx << 2);
-            wall_gx = (x < 0) ? -768 : 768;
+            wall_gx = (wx > 512) ? 0 : ((x < 0) ? -768 : 768);
         }
-        if (z < -9216) {
+        if (z < 0 && z < -9216) {
             int16_t ws = -9216 - z;
             int16_t wsh = (ws > 512) ? 2048 : (int16_t)(ws << 2);
-            if (wsh > wall_h) wall_h = wsh;
+            if (wsh > wall_h) {
+                wall_h = wsh;
+                wall_gx = 0;
+                wall_gz = (ws > 512) ? 0 : -768;
+            }
+        }
+    } else if (ax > 8192 && z < 4864) {
+        int16_t wx = ax - 8192;
+        int16_t whx = (wx > 512) ? 2048 : (int16_t)(wx << 2);
+        int16_t wd = (int16_t)(4864 - z);
+        int16_t whz = (int16_t)(wd << 2);
+        if (whx < whz) {
+            wall_h = whx;
+            wall_gx = (wx > 512) ? 0 : ((x < 0) ? -768 : 768);
+        } else {
+            wall_h = whz;
             wall_gz = -768;
         }
     }
-    if (out_gx != NULL) last_on_feature = (dh > 32 || sw_h > 32) ? 1 : 0;
-    int16_t dune_add = dh + sw_h + wall_h;
-    int16_t dune_gz = gz_raw + sw_gz + wall_gz;
-    int16_t dune_gx = ((xp & 0x80) ? -((gz_raw + sw_gz) >> 3) : ((gz_raw + sw_gz) >> 3)) + wall_gx;
+    int16_t rh_add = 0, r_gx = 0, r_gz = 0, a_carve = 0, a_gx = 0, a_gz = 0;
+    if (ramp_h != 0) {
+        int16_t rsx = 0, rsz = 0;
+        if (ramp_dir == 0 || ramp_dir == 4 || ramp_dir == 5) rsx = 1;
+        else if (ramp_dir == 1 || ramp_dir == 6 || ramp_dir == 7) rsx = -1;
+        if (ramp_dir == 2 || ramp_dir == 4 || ramp_dir == 6) rsz = 1;
+        else if (ramp_dir == 3 || ramp_dir == 5 || ramp_dir == 7) rsz = -1;
+        int32_t rdx = (int32_t)x - ramp_x;
+        int32_t rdz = (int32_t)z - ramp_z;
+        int32_t r_al = (int32_t)rsx * rdx + (int32_t)rsz * rdz;
+        int32_t r_lt = (int32_t)(-rsz) * rdx + (int32_t)rsx * rdz;
+        if (r_lt < 0) r_lt = -r_lt;
+        if (rsx != 0 && rsz != 0) {
+            r_al = (r_al >> 1) + (r_al >> 2) - (r_al >> 6);
+            r_lt = (r_lt >> 1) + (r_lt >> 2) - (r_lt >> 6);
+        }
+        int32_t pa = (r_al <= -512 || r_al >= 128) ? 0 : ((r_al <= 0) ? ((r_al + 512) >> 1) : (256 - (r_al << 1)));
+        int32_t pl = (r_lt >= 352) ? 0 : ((r_lt <= 224) ? 256 : (256 - ((r_lt - 224) << 1)));
+        int32_t rb = (pa * pl) >> 8;
+        if (rb > 0) {
+            rh_add = (int16_t)(((ramp_h & 0x80) ? (rb >> 1) : 0)
+                             + ((ramp_h & 0x40) ? (rb >> 2) : 0)
+                             + ((ramp_h & 0x20) ? (rb >> 3) : 0)
+                             + ((ramp_h & 0x10) ? (rb >> 4) : 0));
+            int32_t rg_mag = (int32_t)(ramp_h >> 1);
+            int32_t r_sg = (r_al < 0) ? (rg_mag >> 1) : -rg_mag;
+            if (rsx > 0) r_gx = (int16_t)r_sg; else if (rsx < 0) r_gx = (int16_t)(-r_sg);
+            if (rsz > 0) r_gz = (int16_t)r_sg; else if (rsz < 0) r_gz = (int16_t)(-r_sg);
+        }
+    }
+    if (arc_depth != 0) {
+        int16_t asx = 0, asz = 0;
+        if (arc_dir == 0 || arc_dir == 4 || arc_dir == 5) asx = 1;
+        else if (arc_dir == 1 || arc_dir == 6 || arc_dir == 7) asx = -1;
+        if (arc_dir == 2 || arc_dir == 4 || arc_dir == 6) asz = 1;
+        else if (arc_dir == 3 || arc_dir == 5 || arc_dir == 7) asz = -1;
+        int32_t adx = (int32_t)x - arc_x;
+        int32_t adz = (int32_t)z - arc_z;
+        int32_t a_al = (int32_t)asx * adx + (int32_t)asz * adz;
+        int32_t a_lt = (int32_t)(-asz) * adx + (int32_t)asx * adz;
+        if (a_lt < 0) a_lt = -a_lt;
+        if (asx != 0 && asz != 0) {
+            a_al = (a_al >> 1) + (a_al >> 2) - (a_al >> 6);
+            a_lt = (a_lt >> 1) + (a_lt >> 2) - (a_lt >> 6);
+        }
+        int32_t a_ua = (a_al < 0) ? (((-a_al) >= 384) ? 256 : (((-a_al) >> 1) + ((-a_al) >> 3) + ((-a_al) >> 4)))
+                                  : ((a_al >= 1536) ? 256 : ((a_al >> 3) + (a_al >> 5) + (a_al >> 6)));
+        int32_t a_ul = (a_lt >= 384) ? 256 : ((a_lt >> 1) + (a_lt >> 3) + (a_lt >> 4));
+        int32_t a_u = a_ua + a_ul;
+        if (a_u < 256) {
+            int32_t a_bell = 256 - ((a_u * a_u) >> 8);
+            if (a_bell > 0) {
+                int32_t a_base = a_bell + (a_bell >> 2);
+                a_carve = (int16_t)(((arc_depth & 0x80) ? a_base : 0)
+                                  + ((arc_depth & 0x40) ? (a_base >> 1) : 0)
+                                  + ((arc_depth & 0x20) ? (a_base >> 2) : 0));
+                if (a_al < 0) {
+                    int32_t a_gmag = a_bell >> 1;
+                    if (asx > 0) a_gx = (int16_t)(-a_gmag); else if (asx < 0) a_gx = (int16_t)a_gmag;
+                    if (asz > 0) a_gz = (int16_t)(-a_gmag); else if (asz < 0) a_gz = (int16_t)a_gmag;
+                }
+            }
+        }
+    }
+    int16_t crest_h_sum = 0;
+    int16_t crest_gx_sum = 0;
+    int16_t crest_gz_sum = 0;
+    int16_t best_w_h = 0, best_w_s32 = 0, best_w_l32 = 0, best_w_t0 = 256, best_w_t1 = 512;
+    int8_t  best_w_sx = 0, best_w_sz = 0;
+    uint8_t best_w_id = 3;
+    if (water_radius > 0x0600) {
+        int16_t m_rad = (water_radius - 256) - world_r;
+        int16_t m_z = z - 5888;
+        int16_t edge_margin = (m_rad < m_z) ? m_rad : m_z;
+        int32_t edge_off = (edge_margin <= 0) ? 256 : (edge_margin >= 1024) ? 0 : (256 - (edge_margin >> 2));
+        if (edge_off < 256) {
+            int32_t z_lake = (int32_t)z - 9216;
+            uint8_t hks[3] = {h0, h1, h2};
+            int16_t crest_off[3] = {0, 1365, 2730};
+            for (int kk = 0; kk < 3; kk++) {
+                uint8_t hk = (uint8_t)(hks[kk] & 7);
+                int16_t sx = 0, sz = 0;
+                if (hk == 0 || hk == 4 || hk == 5) sx = 1;
+                else if (hk == 1 || hk == 6 || hk == 7) sx = -1;
+                if (hk == 2 || hk == 4 || hk == 6) sz = 1;
+                else if (hk == 3 || hk == 5 || hk == 7) sz = -1;
+                int32_t praw = (int32_t)sx * x + (int32_t)sz * z;
+                int32_t l32 = (int32_t)(-sz) * x + (int32_t)sx * z_lake;
+                int32_t p32;
+                if (sx != 0 && sz != 0) {
+                    p32 = (praw >> 1) + (praw >> 2) - (praw >> 6);
+                    l32 = (l32 >> 1) + (l32 >> 2) - (l32 >> 6);
+                } else {
+                    p32 = praw;
+                }
+                if (l32 < 0) l32 = -l32;
+                int32_t s32 = p32 - ((int32_t)wave_phase << 3) + crest_off[kk];
+                s32 = (s32 & 0x0FFF) - 2048;
+                int32_t d32 = (s32 > 0) ? ((s32 >> 2) + (s32 >> 4)) : ((-s32) >> 2);
+                if (d32 > 256) d32 = 256;
+                int32_t ext_len = ((uint8_t)kk == wave_ext_id) ? (((int32_t)wave_ext) << 7) : 0;
+                int32_t t0 = (water_radius >> 3) + ext_len;
+                int32_t t1 = (water_radius >> 2) + ext_len;
+                int32_t off_lat = (l32 <= t0) ? 0 : (l32 >= t1) ? 256 : (((l32 - t0) >> 3) + ((l32 - t0) >> 5) + ((l32 - t0) >> 6));
+                int32_t crest_u = d32 + off_lat + edge_off;
+                if (crest_u > 256) crest_u = 256;
+                int32_t u2 = (crest_u * crest_u) >> 8;
+                int32_t bell = 256 - u2;
+                int32_t b2_k = (bell * bell) >> 8;
+                int32_t h_k = b2_k << 1;
+                int32_t off = (wave_phase + 512 - 171 * kk) & 511;
+                int32_t g = (off < 64) ? (16 - ((off + 3) >> 2)) : (off < 128) ? ((off - 64) >> 2) : 16;
+                int32_t scaled = (h_k >> 4) * g;
+                int32_t prod = (crest_u * bell) >> 8;
+                int32_t sg = (s32 < 0) ? prod : -prod;
+                int32_t sg_scaled = (sg >> 4) * g;
+                if (sz < 0) crest_gz_sum += (int16_t)(-sg_scaled);
+                else if (sz > 0) crest_gz_sum += (int16_t)sg_scaled;
+                if (sx < 0) crest_gx_sum += (int16_t)(-sg_scaled);
+                else if (sx > 0) crest_gx_sum += (int16_t)sg_scaled;
+                crest_h_sum += (int16_t)scaled;
+                if ((int16_t)scaled > best_w_h) {
+                    best_w_h   = (int16_t)scaled;
+                    best_w_id  = (uint8_t)kk;
+                    best_w_sx  = (int8_t)sx;
+                    best_w_sz  = (int8_t)sz;
+                    best_w_s32 = (int16_t)s32;
+                    best_w_l32 = (int16_t)l32;
+                    best_w_t0  = (int16_t)t0;
+                    best_w_t1  = (int16_t)t1;
+                }
+            }
+        }
+    }
+    if (out_gx != NULL) {
+        last_on_feature  = (dh > 32 || sw_h > 32 || crest_h_sum > 20 || rh_add > 24) ? 1 : 0;
+        wave_surf_active = (best_w_h > 20) ? 1 : 0;
+        wave_surf_id = (best_w_h > 20) ? best_w_id : 3;
+        wave_surf_sx     = best_w_sx;
+        wave_surf_sz     = best_w_sz;
+        wave_surf_s32    = best_w_s32;
+        wave_surf_l32    = best_w_l32;
+        wave_surf_t0     = best_w_t0;
+        wave_surf_t1     = best_w_t1;
+    }
+		int16_t dune_add = dh + sw_h + wall_h + crest_h_sum + rh_add - a_carve;
+    int16_t dune_gz = gz_raw + sw_gz + wall_gz + crest_gz_sum + r_gz + a_gz;
+    int16_t dune_gx = ((xp & 0x80) ? -((gz_raw + sw_gz) >> 3) : ((gz_raw + sw_gz) >> 3)) + wall_gx + crest_gx_sum + r_gx + a_gx;
     int16_t swell_sum = (s2t >> 1) + (s3t >> 1);
     int16_t wave_h = (int16_t)(((int32_t)swell_sum * (int32_t)wave_blend) >> 10);
     int16_t ground_y = -256 + (d1 >> 2) + (d2 >> 3) + wave_h + dune_add;
@@ -266,7 +483,6 @@ static void spatial_bin_clear(void) {
 	}
 	for (id = 0; id < 64; id++) {
 		write_prim(id, 0, 0, 0, 0, 0, 0, 0);
-		shadow[id].en = 0;
 	}
 	next_prim_id = 0;
 	test_stamp_idx = 0;
@@ -355,6 +571,10 @@ int main() {
 	XGpio_SetDataDirection(&phys_gpio, 1, 0x00000000);
 	XGpio_SetDataDirection(&phys_gpio, 2, 0x00000000);
 	spatial_bin_clear();
+	origin_x = char_x;
+	origin_y = char_y + 320;
+	origin_z = char_z - 640;
+	phys_send_frame();
 
   BYTE rcode;
 	BOOT_MOUSE_REPORT buf;		//USB mouse report
@@ -451,20 +671,32 @@ int main() {
 				// Write both channels
 				printHex(stick_data, 1);
 				printHex(btn_data, 2);
+				static u8 drift_ticks = 0;
+				static u8 drift_charge = 0;
+				static u8 mini_turbo_ticks = 0;
+				static u8 prev_square = 0;
+				static u8 trick_ticks = 0;
+				static u8 trick_done = 0;
+				static u16 attract_idle_ticks = 0;
+				static s32 hover_squash_fp = 0;
+				static s16 land_pitch_dip = 0;
 				u8 circle = (gamepadbuf.buf[8] & 0x40) ? 1 : 0;
 				if (circle && !prev_circle) {
 					spatial_bin_clear();
 					char_x = 0; char_y = 0; char_z = -7168;
 					water_radius = 0x0500; water_target = 0x0500;
 					orb_r = 96; relic_en = 1; relic_unlocked = 0; relic_homing = 0; arc_active = 0; z1_state = 0; slow_mo_ticks = 0;
-					relic_x = 0; relic_y = 0x0300; relic_z = 0x2000;
+					relic_x = 0; relic_y = 0x0240; relic_z = 0x1C00;
 					char_vy_fp = 0; air_ticks = 0;
 					char_yaw = 0; char_yaw_fp = 0; char_speed = 0;
 					cam_yaw = 0; cam_yaw_fp = 0; cam_pitch = 0; cam_pitch_fp = 0; cam_roll = 0; roll_smooth = 0;
 					cam_y_fp = 64 << 4;
 					cam_recenter = 0; cam_idle_ticks = 0;
 					mon_rise = 0; mon_wet = 0;
+					wave_ext = 0; wave_ext_id = 3; wave_ext_fp = 0; wave_ext_hold = 0; wave_surf_id = 3;
 					fish_x = 0; fish_z = 9216; fish_yaw = 0; fish_lfsr = 0xACE1u; fish_wander = 0; fish_off_r = 640; fish_retime = 24; fish_wdiv = 3; fish_svx = 0; fish_svy = 0;
+					drift_ticks = 0; drift_charge = 0; mini_turbo_ticks = 0; trick_ticks = 0; trick_done = 0; attract_idle_ticks = 0; hover_squash_fp = 0; land_pitch_dip = 0;
+					ramp_x = 0; ramp_z = 0; ramp_h = 0; ramp_dir = 2; arc_x = 0; arc_z = 0; arc_depth = 0; prompt_id = 0; slingshot_ticks = 0; drift_hint_ticks = 0; boost_bar_tx = 63; ability_bits_tx = 0; arc_hold_ticks = 0; stunt_type = 0; stunt_combo = 0; air_pitch_bias = 0; arc_dir = 2; air_move_yaw = 0; flow_combo = 0; flow_timer = 0; flow_status_tx = 0; flow_status_ticks = 0;
 				}
 				prev_circle = circle;
 
@@ -486,6 +718,30 @@ int main() {
 					if (++anim_div >= 3) {
 						anim_div = 0;
 						anim_phase = (anim_phase + 1) & 0xFF;
+						if (anim_phase != anim_prev2) {
+							anim_prev2 = anim_phase;
+							if (slow_div_tog) anim_slow2 = (u8)(anim_slow2 + 1);
+							slow_div_tog ^= 1;
+						}
+						static u8 wave_div = 0;
+						wave_div ^= 1;
+						if (wave_div) {
+							wave_phase = (u16)(wave_phase + 1);
+							if (wave_phase >= 512) wave_phase = 0;
+							{
+								u8 kk;
+								for (kk = 0; kk < 3; kk++) {
+									u16 w0 = (u16)(171 * kk + 64);
+									wp_prev[kk] = (u8)(wave_phase & 0xFF);
+									if (wave_phase < w0) {
+										crest_upd[kk] = 0;
+									} else if (wave_phase < (u16)(w0 + 16) && !crest_upd[kk]) {
+										crest_h[kk] = (u8)(lfsr_step() & 7);
+										crest_upd[kk] = 1;
+									}
+								}
+							}
+						}
 					}
 				}
 
@@ -493,64 +749,223 @@ int main() {
 				s16 left_stick_x = (s16)(gamepadbuf.buf[1] - 0x80);
 				s16 left_stick_y = (s16)(gamepadbuf.buf[2] - 0x80);
 				
-				u8 in_water = (char_z > 4352 && (abs((int16_t)char_x) < water_radius) && (abs((int16_t)(char_z - 9216)) < water_radius)) ? 1 : 0;
+				u8 in_water = (char_z > 5632 && (abs((int16_t)char_x) < water_radius) && (abs((int16_t)(char_z - 9216)) < water_radius)) ? 1 : 0;
 				u8 tri_btn = (gamepadbuf.buf[8] & 0x80) ? 1 : 0;   // Triangle = nitro
-				static u16 nitro_meter = 1020;
+				static u16 nitro_meter = 2040;
 				static u8 nitro_lockout = 0;
-				if (nitro_meter >= 510) nitro_lockout = 0;
-				u8 nitro_active = (tri_btn && !nitro_lockout && nitro_meter > 0) ? 1 : 0;
+				static u8 tri_prev = 0;
+				static u8 boost_latch = 0;
+				if (nitro_meter >= 1020) nitro_lockout = 0;
+				if (tri_btn && !tri_prev) {
+					boost_latch = nitro_lockout ? 1 : 0;
+				} else if (!tri_btn && tri_prev) {
+					boost_latch = 0;
+				}
+				tri_prev = tri_btn;
+				u8 nitro_active = (tri_btn && !boost_latch && !nitro_lockout && nitro_meter > 0) ? 1 : 0;
 				if (nitro_active) {
 					if (nitro_meter > 3) nitro_meter -= 3;
 					else { nitro_meter = 0; nitro_lockout = 1; }
 				} else {
-					if (nitro_meter < 988) nitro_meter += 32;
-					else nitro_meter = 1020;
+					if (nitro_meter < 2034) nitro_meter += 6;
+					else nitro_meter = 2040;
 				}
 				s32 prev_char_x = char_x;
 				s32 prev_char_z = char_z;
-				s16 max_spd = (in_water ? 210 : 160) + (nitro_active ? 96 : 0);
+				if (flow_timer > 0) {
+					flow_timer--;
+					if (flow_timer == 0) flow_combo = 0;
+				}
+				s16 max_spd = (in_water ? 148 : 124) + (nitro_active ? 56 : 0) + ((s16)flow_combo << 3);
 
+				u8 r1_btn = (gamepadbuf.buf[9] & 0x02) ? 1 : 0;
+				u8 l2_btn_surf = (gamepadbuf.buf[5] > 0x40) ? 1 : 0;
+				static u8 prev_r1 = 0;
+				static s8 drift_dir = 0;
+				static u8 wave_snap_active = 0;
+				static u8 prev_wave_snap = 0;
+				static s8 snap_tx = 0, snap_tz = 0;
+				static u8 wave_lip_coyote = 0;
+				static u8 wave_ext_div = 0;
+				u8 drift_active = (r1_btn && grounded) ? 1 : 0;
+				if (r1_btn && !prev_r1) {
+					if (left_stick_x < -16) drift_dir = -1;
+					else if (left_stick_x > 16) drift_dir = 1;
+					else drift_dir = 0;
+				}
 				u8 turning = (left_stick_x > 20 || left_stick_x < -20) ? 1 : 0;
 				u8 carve_boost = 0;
+				wave_snap_active = 0;
+				if (wave_lip_coyote > 0) wave_lip_coyote--;
 
-				if (left_stick_y < -12) {
-					s16 spd_target = ((-left_stick_y) * max_spd) >> 7;
-					if (spd_target > max_spd) spd_target = max_spd;
-					if (char_speed < spd_target) char_speed += 2;
-					if (char_speed > max_spd) char_speed = max_spd;
-				} else if (left_stick_y > 12) {
-					if (char_speed > 0 && turning) {
-						// Sharp carving turn: bleed speed slightly, never stop
-						if (char_speed > 44) char_speed -= 2;
-						carve_boost = 1;
-					} else if (char_speed > 0) {
-						// Straight brake down to rest
-						if (char_speed > 4) char_speed -= 4;
-						else char_speed = 0;
+				s32 wave_step_x = 0, wave_step_z = 0;
+				uint8_t move_yaw = (uint8_t)char_yaw;
+
+				if (drift_active) {
+					if (wave_surf_active && wave_surf_s32 <= 256) {
+						wave_snap_active = 1;
+						drift_ticks = 0;
+						if (!prev_wave_snap) {
+							s32 tx = -(s32)wave_surf_sz;
+							s32 tz =  (s32)wave_surf_sx;
+							s32 cur_fx = lut_sin((uint8_t)char_yaw);
+							s32 cur_fz = lut_cos((uint8_t)char_yaw);
+							if ((tx * cur_fx + tz * cur_fz) < 0) {
+								tx = -tx;
+								tz = -tz;
+							}
+							snap_tx = (s8)tx;
+							snap_tz = (s8)tz;
+						}
+						s32 lip_start = (s32)wave_surf_t0 >> 1;
+						s32 lip_span = (s32)wave_surf_t1 - lip_start;
+						if (lip_span < 128) lip_span = 128;
+						s32 end_frac = ((s32)wave_surf_l32 - lip_start) * 16 / lip_span;
+						if (end_frac < 0) end_frac = 0;
+						if (end_frac > 16) end_frac = 16;
+
+						s32 stick_h = -left_stick_y;
+						s32 target_s32 = -480 + (stick_h * 2);
+						if (end_frac >= 11) {
+							s32 end_bias = ((end_frac - 11) * 420) / 5;
+							target_s32 += end_bias;
+						}
+						if (target_s32 < -720) target_s32 = -720;
+						if (target_s32 > -60) target_s32 = -60;
+
+						s32 s_err = target_s32 - (s32)wave_surf_s32;
+						s32 cross_step = s_err >> 6;
+						if (cross_step > 4) cross_step = 4;
+						if (cross_step < -4) cross_step = -4;
+
+						uint8_t tan_yaw = dir_to_yaw((s32)snap_tx, (s32)snap_tz);
+						uint8_t target_yaw = (uint8_t)(tan_yaw + (uint8_t)(s8)(cross_step << 1));
+						s8 yd = (s8)(target_yaw - (uint8_t)char_yaw);
+						char_yaw_fp = (char_yaw_fp + ((s16)yd << 1)) & 0xFFF;
+						char_yaw = (char_yaw_fp >> 4) & 0xFF;
+
+						s16 drift_spd = 108;
+						if (char_speed < drift_spd) char_speed += 1;
+						else if (char_speed > drift_spd) char_speed -= 1;
+
+						s32 prop_step = (wave_surf_sx != 0 && wave_surf_sz != 0) ? 1 : 2;
+						wave_step_x = (((s32)char_speed * lut_sin(tan_yaw)) >> 13) + (s32)wave_surf_sx * (cross_step + prop_step);
+						wave_step_z = (((s32)char_speed * lut_cos(tan_yaw)) >> 13) + (s32)wave_surf_sz * (cross_step + prop_step);
+
+						if (wave_surf_s32 > -280 || end_frac >= 10) {
+							wave_lip_coyote = 12;
+						}
 					} else {
-						// Reverse only from rest
-						if (char_speed > -48) char_speed -= 2;
+						if (drift_ticks < 26) drift_ticks++;
+						if (left_stick_x > 36) drift_dir = 1;
+						else if (left_stick_x < -36) drift_dir = -1;
+						s16 raw_turn = (s16)drift_dir * 6 + (left_stick_x >> 4);
+						if (drift_dir > 0 && raw_turn < 0) raw_turn = 0;
+						if (drift_dir < 0 && raw_turn > 0) raw_turn = 0;
+						s16 ramp = (drift_ticks > 10) ? (s16)(drift_ticks - 10) : 0;
+						s16 yaw_step_fp = (raw_turn * ramp) >> 5;
+						char_yaw_fp = (char_yaw_fp + yaw_step_fp) & 0xFFF;
+						char_yaw = (char_yaw_fp >> 4) & 0xFF;
+						s16 slip_ramp = (drift_ticks < 10) ? (s16)drift_ticks : 10;
+						s8 slip_ang = (s8)(((s16)drift_dir * 12 * slip_ramp) / 10);
+						move_yaw = (uint8_t)((uint8_t)char_yaw - (uint8_t)slip_ang);
+						if (drift_ticks >= 16 && drift_charge < 45) drift_charge++;
+
+						s16 drift_spd = in_water ? 116 : 104;
+						if (char_speed < drift_spd) char_speed += 1;
+						else if (char_speed > drift_spd) char_speed -= 1;
 					}
 				} else {
-					if (char_speed > 1) char_speed -= 1;
-					else if (char_speed < -1) char_speed += 1;
-					else char_speed = 0;
+					drift_ticks = 0;
+					if (prev_r1 && !r1_btn && drift_charge >= 10 && grounded) {
+						s16 boost_add = (drift_charge >= 30) ? 95 : 55;
+						char_speed += boost_add;
+						if (char_speed > 255) char_speed = 255;
+						mini_turbo_ticks = (drift_charge >= 30) ? 45 : 28;
+						if (flow_combo < 5) flow_combo++;
+						flow_timer = 180;
+						if (drift_charge >= 30) {
+							if (nitro_meter < 1790) nitro_meter += 250;
+							else nitro_meter = 2040;
+						}
+						land_x = char_x;
+						land_z = char_z;
+						shockwave_r = 32;
+					}
+					drift_charge = 0;
+					if (grounded) {
+						if (left_stick_y < -12) {
+							s16 spd_target = ((-left_stick_y) * max_spd) >> 7;
+							if (spd_target > max_spd) spd_target = max_spd;
+							if (char_speed < spd_target) char_speed += 2;
+							if (char_speed > max_spd && slingshot_ticks == 0 && mini_turbo_ticks == 0) {
+								char_speed -= 1;
+							}
+						} else if (left_stick_y > 12) {
+							if (char_speed > 0 && turning) {
+								if (char_speed > 44) char_speed -= 2;
+								carve_boost = 1;
+							} else if (char_speed > 0) {
+								if (char_speed > 4) char_speed -= 4;
+								else char_speed = 0;
+							} else {
+								if (char_speed > -48) char_speed -= 2;
+							}
+						} else {
+							if (char_speed > 1) char_speed -= 1;
+							else if (char_speed < -1) char_speed += 1;
+							else char_speed = 0;
+						}
+
+						if (turning) {
+							s16 abs_spd = (char_speed < 0) ? -char_speed : char_speed;
+							s16 turn_gain = (abs_spd < 20) ? 16 : (56 - (abs_spd >> 3));
+							if (carve_boost) turn_gain += 28;
+							s16 yaw_step_fp = (left_stick_x * turn_gain) >> 10;
+							char_yaw_fp = (char_yaw_fp + yaw_step_fp) & 0xFFF;
+							char_yaw = (char_yaw_fp >> 4) & 0xFF;
+						}
+					}
 				}
 
-				if (turning) {
-					s16 abs_spd = (char_speed < 0) ? -char_speed : char_speed;
-					s16 turn_gain = (abs_spd < 20) ? 16 : (56 - (abs_spd >> 3));
-					if (carve_boost) turn_gain += 28;
-					s16 yaw_step_fp = (left_stick_x * turn_gain) >> 10;
-					char_yaw_fp = (char_yaw_fp + yaw_step_fp) & 0xFFF;
-					char_yaw = (char_yaw_fp >> 4) & 0xFF;
+				prev_wave_snap = wave_snap_active;
+
+				if (wave_snap_active && l2_btn_surf && wave_surf_id < 3) {
+					if (wave_ext_id != wave_surf_id) {
+						wave_ext_id = wave_surf_id;
+						wave_ext_fp = 0;
+					}
+					if (wave_ext_fp < 120) wave_ext_fp++;
+					wave_ext_hold = 120;
+				} else if (wave_ext_hold > 0) {
+					wave_ext_hold--;
+				} else if (wave_ext_fp > 0) {
+					wave_ext_fp--;
+					if (wave_ext_fp == 0) wave_ext_id = 3;
+				}
+				wave_ext = wave_ext_fp >> 3;
+				if (l2_btn_surf && !wave_snap_active) {
+					if (ramp_h == 0) {
+						ramp_x   = char_x + ((512 * lut_sin((uint8_t)char_yaw)) >> 8);
+						ramp_z   = char_z + ((512 * lut_cos((uint8_t)char_yaw)) >> 8);
+						ramp_dir = yaw_to_dir8((uint8_t)char_yaw);
+					}
+					if (ramp_h < 247) ramp_h += 8;
+					else ramp_h = 255;
+				} else if (ramp_h > 0) {
+					if (ramp_h > 4) ramp_h -= 4;
+					else ramp_h = 0;
 				}
 
-				if (char_speed != 0) {
-					s32 move_spd = (!grounded && char_speed > 0) ? (char_speed + (char_speed >> 1)) : char_speed;
-					if (nitro_active && move_spd > 0) move_spd += (move_spd >> 1);
-					char_x += (move_spd * lut_sin((uint8_t)char_yaw)) >> 13;
-					char_z += (move_spd * lut_cos((uint8_t)char_yaw)) >> 13;
+				if (wave_snap_active) {
+					char_x += wave_step_x;
+					char_z += wave_step_z;
+				} else if (char_speed != 0) {
+					uint8_t step_yaw = grounded ? move_yaw : air_move_yaw;
+					s32 move_spd = (!grounded && char_speed > 0) ? (char_speed + (char_speed >> 2)) : char_speed;
+					if ((nitro_active || slingshot_ticks > 0 || mini_turbo_ticks > 0) && move_spd > 0) move_spd += (move_spd >> 2);
+					char_x += (move_spd * lut_sin(step_yaw)) >> 13;
+					char_z += (move_spd * lut_cos(step_yaw)) >> 13;
 				}
 				
 				// Ground collision and carving physics
@@ -558,34 +973,17 @@ int main() {
 				static s16 gx = 0, gz = 0; // Ground slope gradients
 				
 				// Evaluate ground height and slope at character position
-				ground_y = eval_ground_y((int16_t)char_x, (int16_t)char_z, anim_phase, water_radius, &gx, &gz);
+				ground_y = eval_ground_y((int16_t)char_x, (int16_t)char_z, anim_phase, water_radius, wave_phase, crest_h[0], crest_h[1], crest_h[2], anim_slow2, &gx, &gz);
 
 				// Rising monument ramp surface + solid side-wall collision when sticking out of ground
 				u8 on_mon_ramp = 0;
-				if (abs((int16_t)char_x) < 288 && abs((int16_t)(char_z - 7680)) < 416) {
-					s32 mon_top = (-304 + ((s32)mon_rise << 1)) + 128 + (((char_z - 7680) * (s32)(mon_rise >> 1)) >> 8);
-					if (mon_top > ground_y) {
-						if (char_y >= mon_top - 48) {
-							ground_y = mon_top;
-							on_mon_ramp = 1;
-						} else if (mon_top > ground_y + 24) {
-							s32 mpen_x = 288 - abs((int16_t)char_x);
-							s32 mpen_z = 416 - abs((int16_t)(char_z - 7680));
-							if (mpen_z <= mpen_x) {
-								char_z = (char_z < 7680) ? (7680 - 416) : (7680 + 416);
-							} else {
-								char_x = (char_x < 0) ? -288 : 288;
-							}
-						}
-					}
-				}
-				if (char_y < 1024 && abs((int16_t)(char_z - 8192)) < 160) {
+				if (char_y < 1024 && abs((int16_t)(char_z - 7168)) < 160) {
 					s32 pdx = abs((int16_t)char_x) - 480;
 					if (pdx > -140 && pdx < 140) {
 						s32 pen_x = 140 - abs((int16_t)pdx);
-						s32 pen_z = 160 - abs((int16_t)(char_z - 8192));
+						s32 pen_z = 160 - abs((int16_t)(char_z - 7168));
 						if (pen_z <= pen_x) {
-							char_z = (char_z < 8192) ? (8192 - 160) : (8192 + 160);
+							char_z = (char_z < 7168) ? (7168 - 160) : (7168 + 160);
 						} else {
 							s32 sgn = (char_x < 0) ? -1 : 1;
 							char_x = sgn * ((pdx < 0) ? (480 - 140) : (480 + 140));
@@ -593,7 +991,7 @@ int main() {
 					}
 				}
 				
-				if (char_speed > 16) {
+				if (!in_water && !drift_active && char_speed > 16) {
 					char_x -= (gx >> 7);
 					char_z -= (gz >> 7);
 				}
@@ -604,8 +1002,11 @@ int main() {
 				}
 				
 				// Vertical hover spring-damper above ground_y + hover height when grounded
-				static s32 hover_height = 56;
-				s32 target_y = ground_y + hover_height;
+				hover_squash_fp += (0 - hover_squash_fp) >> 3;
+				land_pitch_dip += (0 - land_pitch_dip) >> 3;
+				s32 target_y = ground_y + 56 - (hover_squash_fp >> 4);
+				if (mini_turbo_ticks > 0) mini_turbo_ticks--;
+				if (slingshot_ticks > 0) slingshot_ticks--;
 				u8 cross = (gamepadbuf.buf[8] & 0x20) ? 1 : 0;
 
 				if (shockwave_r > 0) {
@@ -615,80 +1016,265 @@ int main() {
 
 				s16 fwd_slope = (s16)(((s32)gx * lut_sin((uint8_t)char_yaw) + (s32)gz * lut_cos((uint8_t)char_yaw)) >> 8);
 				s16 slope_mag = (s16)(abs((int)gx) + abs((int)gz));
-				static u8 prev_wall_ride = 0;
-				u8 wall_ride = (grounded && slope_mag > 64 && char_speed > 32) ? 1 : 0;
-				static u8 big_jump = 0;
-				static u8 climb_ticks=0, hang_ticks=0, perfect_jump=0, echo_fired=0;
-				if (fwd_slope > 8) climb_ticks = 6; else if (climb_ticks) climb_ticks--;
-				u8 at_crest = (fwd_slope <= 4) && (climb_ticks != 0);
-				u8 l2_held = (gamepadbuf.buf[5] > 0x40) ? 1 : 0;
-				u8 on_launch = (last_on_feature || on_mon_ramp) ? 1 : 0;
-				u8 perfect = on_launch && (at_crest || wall_ride || (l2_held && mon_rise > 160));
 
-				if (grounded) {
-					if (cross && !prev_cross) {
-						grounded = 0;
-						if (perfect) {
-							char_vy_fp = 18 << 4;
-							big_jump = 1;
-							perfect_jump = 1;
-							echo_fired = 0;
-							hang_ticks = 0;
-						} else if (on_launch && fwd_slope > 16 && char_speed >= (max_spd - 16)) {
-							char_vy_fp = 14 << 4;
-							big_jump = 1;
-							perfect_jump = 0;
-						} else {
-							char_vy_fp = 8 << 4;
-							big_jump = 0;
-							perfect_jump = 0;
+				// Slope-driven surf momentum: descending dunes/waves builds speed; climbing drains slightly unless boosting
+				if (grounded)
+				{
+					if (fwd_slope < -16 && char_speed > 16)
+					{
+						// Downhill drop-in / wave-face pump (allows overspeed up to 255)
+						s16 pump = (s16)((-fwd_slope - 16) >> 4);
+						if (pump < 1)
+							pump = 1;
+						if (pump > 5)
+							pump = 5;
+						char_speed += pump;
+						if (char_speed > 255)
+							char_speed = 255;
+					}
+					else if (!in_water && !nitro_active && fwd_slope > 104)
+					{
+						char_speed -= (s16)((fwd_slope - 96) >> 3);
+						if (char_speed < -24)
+							char_speed = -24;
+						if (char_speed <= 4)
+						{
+							char_x -= (gx >> 7);
+							char_z -= (gz >> 7);
 						}
-						air_ticks = 0;
-					} else if (prev_wall_ride && !wall_ride && char_y > target_y + 16) {
-						grounded = 0; char_vy_fp = 96 + (char_speed >> 2); big_jump = 0; air_ticks = 0; perfect_jump = 1; echo_fired = 0; hang_ticks = 0;
-					} else if (char_y - target_y > (wall_ride ? 160 : 48)) {
-						// Drop off sharp edge naturally without jumping upward
+					}
+				}
+
+				static u8 prev_wall_ride = 0;
+				static u8 big_jump = 0;
+				static u8 climb_ticks = 0, hang_ticks = 0, perfect_jump = 0, echo_fired = 0;
+				static u8 coyote_ticks = 0, jump_buf_ticks = 0, launch_coyote = 0, wall_coyote = 0;
+
+				// Wall-ride magnetism: activates on steep wave faces, dunes, or ruin walls at speed
+				u8 on_launch = (last_on_feature || on_mon_ramp) ? 1 : 0;
+				u8 wall_ride = (grounded && on_launch && slope_mag > 112 && char_speed > 64) ? 1 : 0;
+				if (fwd_slope > 12)
+					climb_ticks = 10;
+				else if (climb_ticks)
+					climb_ticks--;
+				u8 at_crest = (fwd_slope <= 8) && (climb_ticks != 0);
+				u8 l2_held = (gamepadbuf.buf[5] > 0x40) ? 1 : 0;
+
+				if (grounded)
+				{
+					coyote_ticks = 6;
+					if (on_launch)
+						launch_coyote = 8;
+					else if (launch_coyote)
+						launch_coyote--;
+					if (wall_ride)
+						wall_coyote = 8;
+					else if (wall_coyote)
+						wall_coyote--;
+				}
+				else
+				{
+					if (coyote_ticks)
+						coyote_ticks--;
+					if (launch_coyote)
+						launch_coyote--;
+					if (wall_coyote)
+						wall_coyote--;
+				}
+
+				if (cross && !prev_cross)
+					jump_buf_ticks = 6;
+				else if (jump_buf_ticks)
+					jump_buf_ticks--;
+
+				u8 can_jump = grounded || (coyote_ticks > 0);
+				u8 perfect = (launch_coyote > 0) && (at_crest || (wall_coyote > 0) || (l2_held && mon_rise > 160));
+
+				u8 r1_lip_launch = (prev_r1 && !r1_btn && (wave_lip_coyote > 0) && can_jump) ? 1 : 0;
+
+				if ((can_jump && jump_buf_ticks > 0) || r1_lip_launch)
+				{
+					grounded = 0;
+					coyote_ticks = 0;
+					jump_buf_ticks = 0;
+					wave_lip_coyote = 0;
+					air_ticks = 0;
+					air_move_yaw = (uint8_t)char_yaw;
+					if (r1_lip_launch) {
+						if (flow_combo < 5) flow_combo++;
+						flow_timer = 180;
+					}
+					if (r1_lip_launch && char_speed < 176) char_speed = 176;
+					s16 spd_bonus = (char_speed > 0) ? (char_speed >> 1) : 0;
+
+					if (perfect || r1_lip_launch)
+					{
+						// Perfect-Crest: soaring Sword of the Sea launch + Apex Echo-Call
+						char_vy_fp = (15 << 4) + (spd_bonus >> 1);
+						big_jump = 1;
+						perfect_jump = 1;
+						echo_fired = 0;
+						hang_ticks = 0;
+					}
+					else if ((launch_coyote > 0) && (fwd_slope > 12 || slope_mag > 60) && char_speed >= 96)
+					{
+						// Big Jump: riding up a wave face, dune, or ramp at speed
+						char_vy_fp = (12 << 4) + (spd_bonus >> 2);
+						big_jump = 1;
+						perfect_jump = 0;
+						echo_fired = 0;
+						hang_ticks = 0;
+					}
+					else
+					{
+						// Small Hop: crisp, snappy hover-board ollie
+						char_vy_fp = 9 << 4;
+						big_jump = 0;
+						perfect_jump = 0;
+						echo_fired = 0;
+						hang_ticks = 0;
+					}
+				}
+				else if (grounded)
+				{
+					if (char_y - target_y > (wall_ride ? 160 : 48))
+					{
+						// Drop off sharp ledge naturally without launching upward
 						grounded = 0;
 						char_vy_fp = 0;
 						big_jump = 0;
 						air_ticks = 0;
-					} else {
+						air_move_yaw = (uint8_t)char_yaw;
+					}
+					else
+					{
+						// Hug surface smoothly over every dune & wave
 						char_y = target_y;
 						char_vy_fp = 0;
 						big_jump = 0;
 						air_ticks = 0;
 					}
-				} else {
-					// Gentle low-gravity glide (more horizontal distance than vertical height)
-					if (perfect_jump && !echo_fired && char_vy_fp > 0) {
-						/* rising */
-					} else if (perfect_jump && !echo_fired && char_vy_fp <= 0) {
+					prev_square = (gamepadbuf.buf[8] & 0x10) ? 1 : 0;
+					trick_ticks = 0;
+					trick_done = 0;
+				}
+				else
+				{
+					// Airborne arc: crisp rise, floaty Sword of the Sea apex & glide
+					if (perfect_jump && !echo_fired && char_vy_fp <= 0)
+					{
 						echo_fired = 1;
-						hang_ticks = 24;
+						hang_ticks = 26;
 						land_x = char_x;
 						land_z = char_z;
 						shockwave_r = 32;
 					}
 					s32 grav;
-					if (hang_ticks != 0) {
+					if (hang_ticks != 0)
+					{
 						hang_ticks--;
 						grav = 1;
-					} else {
-						grav = (big_jump && char_vy_fp < 0) ? 1 : (big_jump ? 2 : 3);
 					}
-					char_vy_fp -= grav;
+					else if (big_jump)
+					{
+						if (char_vy_fp > 64)
+							grav = 2;
+						else if (char_vy_fp > -64)
+							grav = 1;
+						else
+							grav = 2;
+					}
+					else
+					{
+						grav = (char_vy_fp > 32 || char_vy_fp < -32) ? 3 : 2;
+					}
+					u8 square_btn = (gamepadbuf.buf[8] & 0x10) ? 1 : 0;
+					if (square_btn && !prev_square && trick_ticks == 0 && !trick_done && air_ticks >= 4) {
+						if (left_stick_y > 48) {
+							stunt_type = 1;
+							trick_ticks = 18;
+						} else if (left_stick_y < -48) {
+							stunt_type = 2;
+							trick_ticks = 18;
+						} else if (left_stick_x > 48 || left_stick_x < -48) {
+							stunt_type = 3;
+							trick_ticks = 14;
+						} else {
+							stunt_type = 4;
+							trick_ticks = 18;
+						}
+					}
+					prev_square = square_btn;
+					if (trick_ticks > 0) {
+						trick_ticks--;
+						if (stunt_type == 3) {
+							char_yaw_fp = (char_yaw_fp + 20) & 0xFFF;
+							char_yaw = (char_yaw_fp >> 4) & 0xFF;
+						} else if (stunt_type == 4) {
+							char_yaw_fp = (char_yaw_fp + 32) & 0xFFF;
+							char_yaw = (char_yaw_fp >> 4) & 0xFF;
+						}
+						if (trick_ticks == 0) {
+							trick_done = 1;
+							if (stunt_combo < 4) stunt_combo++;
+							u16 n_add = (stunt_type == 3) ? 240 : 420;
+							if (nitro_meter < (u16)(2040 - n_add)) nitro_meter += n_add;
+							else nitro_meter = 2040;
+							land_x = char_x;
+							land_z = char_z;
+							shockwave_r = 32;
+							flow_status_tx = 1;
+							flow_status_ticks = 45;
+							stunt_type = 0;
+						}
+					}
+					char_vy_fp -= (s16)grav;
 					char_y += (char_vy_fp >> 4);
 					air_ticks++;
-					if (char_y <= target_y) {
+
+					if (char_y <= target_y)
+					{
 						last_fall_vy = (char_vy_fp < 0) ? (-char_vy_fp) : 48;
 						grounded = 1;
 						char_y = target_y;
 						char_vy_fp = 0;
-						if (air_ticks >= 18) {
+						if (air_ticks >= 18)
+						{
 							land_x = char_x;
 							land_z = char_z;
 							shockwave_r = 32;
 						}
+						if (trick_ticks > 0) {
+							flow_combo = 0;
+							flow_timer = 0;
+							flow_status_tx = 3;
+							flow_status_ticks = 60;
+							char_speed = char_speed >> 1;
+							hover_squash_fp = 240;
+							land_pitch_dip = -24;
+						} else {
+							s32 sq = (s32)last_fall_vy;
+							if (sq > 240) sq = 240;
+							hover_squash_fp = sq;
+							land_pitch_dip = -14;
+							if (trick_done) {
+								if (flow_combo < 5) flow_combo++;
+								flow_timer = 180;
+								flow_status_tx = 2;
+								flow_status_ticks = 50;
+								if (nitro_meter < 1840) nitro_meter += 200;
+								else nitro_meter = 2040;
+								char_speed += (s16)(24 + (stunt_combo << 4) + (flow_combo << 3));
+								if (char_speed > 255) char_speed = 255;
+								mini_turbo_ticks = 26;
+								char_yaw = air_move_yaw;
+								char_yaw_fp = (s16)air_move_yaw << 4;
+							}
+						}
+						trick_ticks = 0;
+						trick_done = 0;
+						stunt_type = 0;
+						stunt_combo = 0;
 						big_jump = 0;
 						perfect_jump = 0;
 						echo_fired = 0;
@@ -698,9 +1284,11 @@ int main() {
 				}
 				prev_cross = cross;
 				prev_wall_ride = wall_ride;
-				flags = (u32)wall_ride | ((u32)nitro_active << 1) | ((u32)perfect_jump << 2);
+				prev_r1 = r1_btn;
+				u8 speed_fov = (nitro_active || (mini_turbo_ticks > 0) || (slingshot_ticks > 0) || (char_speed >= 165) || (flow_combo >= 2 && char_speed >= 140)) ? 1 : 0;
+				flags = (u32)wall_ride | ((u32)speed_fov << 1) | ((u32)perfect_jump << 2);
 
-				// Unclimbable Zone 0 basin walls (no teleporting from outside Zone 0)
+				// Unclimbable Zone 0 side/south basin walls
 				if (prev_char_z < 4352 && abs((int16_t)prev_char_x) <= 8192) {
 					if (char_z < 4352) {
 						if (char_x < -8064) char_x = -8064;
@@ -738,11 +1326,6 @@ int main() {
 					u8 id = next_prim_id++ & 63;
 					write_prim(id, 1, 0, 0, 0x00C0, x, y, z);
 					register_prim_bins(id, x, y, z, 0x00C0);
-					shadow[id].en = 1;
-					shadow[id].x = (s16)x;
-					shadow[id].y = (s16)y;
-					shadow[id].z = (s16)z;
-					shadow[id].r = 0x00C0;
 				}
 				prev_r2_down = r2_btn;
 				
@@ -754,6 +1337,9 @@ int main() {
 
 				s16 right_stick_x = (s16)(gamepadbuf.buf[3] - 0x80);
 				s16 right_stick_y = (s16)(gamepadbuf.buf[4] - 0x80);
+				u8 any_input = (turning || left_stick_y < -16 || left_stick_y > 16 || right_stick_x > 16 || right_stick_x < -16 || right_stick_y > 16 || right_stick_y < -16 || cross || r1_btn || l2_down || r2_btn || tri_btn) ? 1 : 0;
+				if (any_input) attract_idle_ticks = 0;
+				else if (attract_idle_ticks < 950) attract_idle_ticks++;
 				
 				if (right_stick_x > 16 || right_stick_x < -16 || right_stick_y > 16 || right_stick_y < -16) {
 					cam_recenter = 0;
@@ -767,23 +1353,59 @@ int main() {
 					if (cam_pitch_fp < -160) cam_pitch_fp = -160;
 				} else if (cam_recenter) {
 					s8 yaw_diff = (s8)((uint8_t)char_yaw - (uint8_t)cam_yaw);
-					if (yaw_diff >= -1 && yaw_diff <= 1) {
-						cam_recenter = 0;
-					} else {
+					u8 yaw_ok = (yaw_diff >= -1 && yaw_diff <= 1) ? 1 : 0;
+					u8 pitch_ok = (cam_pitch_fp >= -2 && cam_pitch_fp <= 2) ? 1 : 0;
+					if (!yaw_ok) {
 						cam_yaw_fp = (cam_yaw_fp + (((s16)yaw_diff << 4) >> 5)) & 0xFFF;
 						cam_yaw = (cam_yaw_fp >> 4) & 0xFF;
 					}
-				} else {
-					if (cam_idle_ticks < 1000) cam_idle_ticks++;
-					if (cam_idle_ticks > 90 && char_speed > 20) {
-						s8 yaw_diff = (s8)((uint8_t)char_yaw - (uint8_t)cam_yaw);
-						cam_yaw_fp = (cam_yaw_fp + (((s16)yaw_diff << 4) >> 7)) & 0xFFF;
+					if (!pitch_ok) {
+						cam_pitch_fp -= (cam_pitch_fp > 0) ? 2 : -2;
+					} else {
+						cam_pitch_fp = 0;
+					}
+					if (yaw_ok && pitch_ok) cam_recenter = 0;
+				} else if (wave_snap_active) {
+					s32 wave_on_right = (s32)wave_surf_sx * (s32)snap_tz - (s32)wave_surf_sz * (s32)snap_tx;
+					s8 side_off = (wave_on_right >= 0) ? 28 : -28;
+					uint8_t surf_cam_yaw = (uint8_t)((uint8_t)char_yaw + (uint8_t)side_off);
+					s8 yaw_diff = (s8)(surf_cam_yaw - (uint8_t)cam_yaw);
+					cam_yaw_fp = (cam_yaw_fp + (((s16)yaw_diff << 4) >> 5)) & 0xFFF;
+					cam_yaw = (cam_yaw_fp >> 4) & 0xFF;
+				} else if (drift_active) {
+					s8 yaw_diff = (s8)((uint8_t)char_yaw - (uint8_t)cam_yaw);
+					if (yaw_diff > 10 || yaw_diff < -10) {
+						cam_yaw_fp = (cam_yaw_fp + (((s16)yaw_diff << 4) >> 6)) & 0xFFF;
 						cam_yaw = (cam_yaw_fp >> 4) & 0xFF;
+					}
+				} else {
+					if (attract_idle_ticks >= 900) {
+						cam_yaw_fp = (cam_yaw_fp + 2) & 0xFFF;
+						cam_yaw = (cam_yaw_fp >> 4) & 0xFF;
+					} else {
+						if (cam_idle_ticks < 1000) cam_idle_ticks++;
+						if (cam_idle_ticks > 90 && char_speed > 20) {
+							s8 yaw_diff = (s8)((uint8_t)char_yaw - (uint8_t)cam_yaw);
+							cam_yaw_fp = (cam_yaw_fp + (((s16)yaw_diff << 4) >> 7)) & 0xFFF;
+							cam_yaw = (cam_yaw_fp >> 4) & 0xFF;
+						}
 					}
 				}
 				
 				// Derive cam_pitch and cam_roll from 10-bit fixed point values
-				cam_pitch = cam_pitch_fp >> 2;
+				if (!grounded && big_jump) {
+					if (air_pitch_bias < 28) air_pitch_bias += 1;
+				} else if (air_pitch_bias > 0) {
+					air_pitch_bias -= 1;
+				}
+				if (cam_idle_ticks > 90 && char_speed > 20 && !(right_stick_y > 16 || right_stick_y < -16)) {
+					if (cam_pitch_fp > 1) cam_pitch_fp -= 1;
+					else if (cam_pitch_fp < -1) cam_pitch_fp += 1;
+				}
+				s32 pitch_total = cam_pitch_fp + air_pitch_bias;
+				if (pitch_total > 160) pitch_total = 160;
+				if (pitch_total < -160) pitch_total = -160;
+				cam_pitch = pitch_total >> 2;
 				cam_roll = cam_roll_fp >> 2;
 				
 				// Surface-aligned surfboard tilt computation (~60 Hz physics loop)
@@ -800,15 +1422,30 @@ int main() {
 					// When grounded: target_pitch = ((gx * fx + gz * fz) >> 9), target_roll = ((gx * rx + gz * rz) >> 9)
 					target_pitch = ((gx * fx + gz * fz) >> 9);
 					target_roll = ((gx * rx + gz * rz) >> 9);
+					target_pitch += land_pitch_dip;
+					if (drift_active) {
+						s16 r_ramp = (drift_ticks < 10) ? (s16)drift_ticks : 10;
+						target_roll += (s16)(((s16)drift_dir * 20 * r_ramp) / 10);
+					}
 					// Clamp to [-48, 48]
 					if (target_pitch > 48) target_pitch = 48;
 					if (target_pitch < -48) target_pitch = -48;
 					if (target_roll > 48) target_roll = 48;
 					if (target_roll < -48) target_roll = -48;
 				} else {
-					// When airborne: target_pitch = 12 (slight nose-up), target_roll = 0
-					target_pitch = 12;
-					target_roll = 0;
+					if (trick_ticks > 0 && stunt_type == 1) {
+						target_pitch = 64;
+						target_roll  = 0;
+					} else if (trick_ticks > 0 && stunt_type == 2) {
+						target_pitch = -64;
+						target_roll  = 0;
+					} else if (trick_ticks > 0) {
+						target_pitch = 32;
+						target_roll  = 64;
+					} else {
+						target_pitch = 6;
+						target_roll  = 0;
+					}
 				}
 				
 				// Low-pass smooth: char_pitch += (target_pitch - char_pitch) >> 2; char_roll += (target_roll - char_roll) >> 2;
@@ -817,14 +1454,18 @@ int main() {
 				
 				// Terrain-banked camera roll (sideways dune slope relative to board, slowly smoothed)
 				s16 side_slope = (s16)(((s32)gx * lut_cos((uint8_t)char_yaw) - (s32)gz * lut_sin((uint8_t)char_yaw)) >> 8);
-				s16 target_roll_cam = side_slope >> 1;
-				if (target_roll_cam > 3 * 16) target_roll_cam = 3 * 16;
-				if (target_roll_cam < -3 * 16) target_roll_cam = -3 * 16;
+				s16 target_roll_cam = wave_snap_active ? 0 : (side_slope >> 1);
+				s16 roll_lim = drift_active ? 24 : (3 * 16);
+				if (target_roll_cam > roll_lim) target_roll_cam = roll_lim;
+				if (target_roll_cam < -roll_lim) target_roll_cam = -roll_lim;
 				roll_smooth += (target_roll_cam - roll_smooth) >> 5;
 				cam_roll_fp = roll_smooth;
 				cam_roll = roll_smooth >> 4;
 				
-				s32 cam_dist = 640;
+				static s32 cam_dist_smooth = 640;
+				s32 cam_dist_tgt = wave_snap_active ? 780 : ((!grounded && big_jump) ? 760 : (drift_active ? 700 : 640));
+				cam_dist_smooth += (cam_dist_tgt - cam_dist_smooth) >> 4;
+				s32 cam_dist = cam_dist_smooth;
 				u8 cy0 = (uint8_t)cam_yaw;
 				u8 cy1 = (uint8_t)(cy0 + 1);
 				s32 cyf = (s32)(cam_yaw_fp & 0xF);
@@ -835,8 +1476,9 @@ int main() {
 				
 				origin_x = char_x - cam_offset_x;
 				origin_z = char_z - cam_offset_z;
-				s32 cam_y_target = char_y + 320;
-				int16_t ground_height = eval_ground_y((int16_t)origin_x, (int16_t)origin_z, anim_phase, water_radius, NULL, NULL);
+				s32 cam_y_off = wave_snap_active ? 260 : (drift_active ? 270 : 320);
+				s32 cam_y_target = char_y + cam_y_off;
+				int16_t ground_height = eval_ground_y((int16_t)origin_x, (int16_t)origin_z, anim_phase, water_radius, wave_phase, crest_h[0], crest_h[1], crest_h[2], anim_slow2, NULL, NULL);
 				if (cam_y_target < ground_height + 90) {
 					cam_y_target = ground_height + 90;
 				}
@@ -852,7 +1494,7 @@ int main() {
 				s32 caz = (cwz < 0) ? -cwz : cwz;
 				s32 cmx = (cax > caz) ? cax : caz;
 				s32 cmn = (cax < caz) ? cax : caz;
-				u8 char_in_pond = (char_z > 4352 && (cmx + (cmn >> 1)) < (s32)water_radius) ? 1 : 0;
+				u8 char_in_pond = (char_z > 5632 && (cmx + (cmn >> 1)) < (s32)water_radius) ? 1 : 0;
 
 				if (--fish_wdiv == 0) { fish_wdiv = 3; fish_wander = (u8)(fish_wander + (fish_fb ? 1 : 0xFF)); }
 
@@ -878,7 +1520,7 @@ int main() {
 					s32 faz = (fwz < 0) ? -fwz : fwz;
 					s32 fmx = (fax > faz) ? fax : faz;
 					s32 fmn = (fax < faz) ? fax : faz;
-					if ((fmx + (fmn >> 1)) > ((s32)water_radius - 256) || fish_z < 4608) {
+					if ((fmx + (fmn >> 1)) > ((s32)water_radius - 256) || fish_z < 5888) {
 						s32 txx = -fish_x;
 						s32 tzz = 9216 - fish_z;
 						s32 savx = (txx < 0) ? -txx : txx;
@@ -916,15 +1558,15 @@ int main() {
 				{
 					u8 l2_btn = (gamepadbuf.buf[5] > 0x40) ? 1 : 0;
 					u8 r2_btn = (gamepadbuf.buf[6] > 0x40) ? 1 : 0;
-					u8 orb_touch = (orb_r > 0 && abs((int16_t)char_x) < 240 && abs((int16_t)(char_z - 8192)) < 240 && char_y > 400) ? 1 : 0;
-					if (z1_state == 0 && char_z >= 7200 && char_z <= 7900 && abs((int16_t)char_x) < 384) {
+					u8 orb_touch = (orb_r > 0 && abs((int16_t)char_x) < 240 && abs((int16_t)(char_z - 7168)) < 240 && char_y > 280) ? 1 : 0;
+					if (z1_state == 0 && char_z >= 6200 && char_z <= 6900 && abs((int16_t)char_x) < 384) {
 						z1_state = 1;
 						slow_mo_ticks = 45;
-					} else if (z1_state == 1 && l2_btn && mon_rise > 120) {
+					} else if (z1_state == 1 && l2_btn && ramp_h > 120) {
 						z1_state = 2;
 						slow_mo_ticks = 0;
 					}
-					if (orb_r > 0 && (orb_touch || (z1_state == 2 && !grounded && char_vy_fp <= 0 && char_z > 7680))) {
+					if (orb_r > 0 && (orb_touch || (z1_state == 2 && !grounded && char_vy_fp <= 0 && char_z > 6700))) {
 						orb_r = 0;
 						water_target = 0x3200;
 						relic_homing = 1;
@@ -936,7 +1578,7 @@ int main() {
 						slow_mo_ticks = 35;
 					}
 					if (z1_state == 3 && (grounded || r2_btn)) {
-						if (grounded) z1_state = 4;
+						if (grounded) { z1_state = 4; drift_hint_ticks = 180; }
 						slow_mo_ticks = 0;
 					}
 					if (water_radius < water_target) {
@@ -952,23 +1594,53 @@ int main() {
 							relic_homing = 0;
 						}
 					}
-					if (relic_unlocked && !grounded && char_vy_fp < 0 && r2_btn) {
+					if (relic_unlocked && !grounded && char_vy_fp < 32 && r2_btn) {
 						arc_active = 1;
+						arc_dir = yaw_to_dir8(air_move_yaw);
+						arc_x = char_x + ((char_speed * lut_sin(air_move_yaw)) >> 9);
+						arc_z = char_z + ((char_speed * lut_cos(air_move_yaw)) >> 9);
+						if (arc_depth < 239) arc_depth += 16;
+						else arc_depth = 255;
 					} else if (grounded && arc_active) {
 						s16 drop_boost = (last_fall_vy > 0) ? last_fall_vy : 48;
-						char_speed += (drop_boost >> 1) + 48;
+						char_speed += (drop_boost >> 1) + 80;
 						if (char_speed > 255) char_speed = 255;
-						flags |= 0x0002;
+						slingshot_ticks = 42;
+						if (flow_combo < 5) flow_combo++;
+						flow_timer = 180;
+						arc_x = char_x;
+						arc_z = char_z;
+						arc_depth = 255;
+						arc_hold_ticks = 180;
 						land_x = char_x;
 						land_z = char_z;
 						shockwave_r = 32;
 						arc_active = 0;
-					} else if (grounded) {
-						arc_active = 0;
+					} else {
+						if (grounded) arc_active = 0;
+						if (arc_hold_ticks > 0) {
+							arc_hold_ticks--;
+						} else if (arc_depth > 0) {
+							static u8 arc_dec_div = 0;
+							arc_dec_div ^= 1;
+							if (arc_dec_div) arc_depth--;
+						}
 					}
+					if (z1_state == 1)      prompt_id = 1;
+					else if (z1_state == 2) prompt_id = 2;
+					else if (z1_state == 3) prompt_id = 3;
+					else if (drift_hint_ticks > 0) { drift_hint_ticks--; prompt_id = 4; }
+					else                    prompt_id = 0;
 				}
 
 				// Send physics registers once per 60 Hz tick
+				boost_bar_tx = (u8)(nitro_meter >> 5);
+				if (boost_bar_tx > 63) boost_bar_tx = 63;
+				if (flow_status_ticks > 0) {
+					flow_status_ticks--;
+					if (flow_status_ticks == 0) flow_status_tx = 0;
+				}
+				ability_bits_tx = (u8)((nitro_active ? 1 : 0) | ((ramp_h > 0 || wave_ext > 0) ? 2 : 0) | ((arc_active || arc_depth > 0) ? 4 : 0) | (drift_active ? 8 : 0));
 				phys_send_frame();
 			}
 		} else if (GetUsbTaskState() == USB_STATE_ERROR) {

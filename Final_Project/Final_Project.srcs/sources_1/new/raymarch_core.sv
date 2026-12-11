@@ -48,6 +48,20 @@ module raymarch_core (
     input  logic        [1:0]  surface_mode,
     input  logic        [1:0]  tool_shape,
     input  logic        [7:0]  anim_phase,
+    input  logic        [8:0]  wave_phase,
+    input  logic        [2:0]  crest_h0,
+    input  logic        [2:0]  crest_h1,
+    input  logic        [2:0]  crest_h2,
+    input  logic        [3:0]  wave_ext = 4'd0,
+    input  logic        [1:0]  wave_ext_id = 2'd3,
+    input  logic signed [15:0] ramp_x = 16'sd0,
+    input  logic signed [15:0] ramp_z = 16'sd0,
+    input  logic        [7:0]  ramp_h = 8'd0,
+    input  logic        [2:0]  ramp_dir = 3'd2,
+    input  logic signed [15:0] arc_x = 16'sd0,
+    input  logic signed [15:0] arc_z = 16'sd0,
+    input  logic        [7:0]  arc_depth = 8'd0,
+    input  logic        [2:0]  arc_dir = 3'd2,
     input  logic        [7:0]  anim_slow,
     input  logic signed [7:0] char_pitch,
     input  logic signed [7:0] char_roll,
@@ -84,6 +98,14 @@ module raymarch_core (
         S_SHADOW
     } slot_state_t;
 
+    function logic signed [15:0] sat16(input logic signed [31:0] v);
+        begin
+            if (v > 32'sh00007FFF)      sat16 = 16'sh7FFF;
+            else if (v < 32'shFFFF8000) sat16 = 16'sh8000;
+            else                        sat16 = v[15:0];
+        end
+    endfunction
+
     (* max_fanout = 32 *) logic [3:0] issue_ptr;
 
     slot_state_t slot_state [0:15];
@@ -99,6 +121,9 @@ module raymarch_core (
     logic signed [15:0] slot_norm_y [0:15];
     logic signed [15:0] slot_norm_z [0:15];
     logic signed [15:0] slot_sh_t [0:15];
+    logic signed [15:0] slot_sh_px [0:15];
+    logic signed [15:0] slot_sh_py [0:15];
+    logic signed [15:0] slot_sh_pz [0:15];
     logic        [3:0]  slot_mat_id [0:15];
     logic        [7:0]  slot_wave_blend [0:15];
     logic        [8:0]  slot_ao [0:15];
@@ -292,6 +317,7 @@ module raymarch_core (
     logic is_ground_hit;
     logic [3:0]  sdf_mat_id_out;
     logic [7:0]  sdf_wave_blend_out;
+    logic [1:0]  sdf_water_foam_out;
     logic [3:0]  ray_tag_in;
     logic [3:0]  ray_tag_out;
     logic signed [15:0] sdf_pos_x;
@@ -339,15 +365,18 @@ module raymarch_core (
     logic signed [7:0]  slot_water_gz [0:15];
     logic        [7:0]  slot_water_wx [0:15];
     logic        [7:0]  slot_water_wz [0:15];
+    logic [1:0]  slot_water_foam [0:15];
     logic signed [7:0]  pipe_water_gx;
     logic signed [7:0]  pipe_water_gz;
     logic        [7:0]  pipe_water_wx;
     logic        [7:0]  pipe_water_wz;
+    logic [1:0]  pipe_water_foam;
 
     // Pre-muxed ray direction 1 cycle ahead of issue_ptr (removes 16:1 LUT mux before DSP MACC)
     logic [3:0]         issue_ptr_next;
     assign issue_ptr_next = issue_ptr + 4'd1;
     logic signed [15:0] next_ray_dx, next_ray_dy, next_ray_dz;
+    logic signed [15:0] next_ray_t;
 
     logic [7:0] uw_depth_comb;
     always_comb begin
@@ -360,6 +389,13 @@ module raymarch_core (
             uw_depth_comb = 8'd255;
         else
             uw_depth_comb = uw_scaled[7:0];
+    end
+
+    logic signed [15:0] hit_thresh_comb;
+    always_comb begin
+        logic signed [15:0] t_scaled;
+        t_scaled = slot_ray_t[ray_tag_out] >>> 6;
+        hit_thresh_comb = 16'sh0008 + ((t_scaled > 16'sd96) ? 16'sd96 : t_scaled);
     end
 
     always_ff @(posedge clk or posedge reset) begin
@@ -378,6 +414,7 @@ module raymarch_core (
             next_ray_dx <= 16'sh0000;
             next_ray_dy <= 16'sh0000;
             next_ray_dz <= 16'sh0100;
+            next_ray_t <= ray_t_min;
 
             sdf_pos_x <= 16'sd0;
             sdf_pos_y <= 16'sd0;
@@ -393,6 +430,14 @@ module raymarch_core (
             next_ray_dx <= slot_ray_dx[issue_ptr_next];
             next_ray_dy <= slot_ray_dy[issue_ptr_next];
             next_ray_dz <= slot_ray_dz[issue_ptr_next];
+            if (sdf_valid && (ray_tag_out == issue_ptr_next) && (slot_state[ray_tag_out] == S_MARCH)) begin
+                if (sdf_dist < hit_thresh_comb && sdf_mat_id_out == 4'd1 && !slot_underwater[ray_tag_out])
+                    next_ray_t <= slot_ray_t[issue_ptr_next] + 16'sh0020;
+                else
+                    next_ray_t <= slot_ray_t[issue_ptr_next] + ((sdf_dist > 16'sh4000) ? 16'sh1000 : (sdf_dist >>> 2));
+            end else begin
+                next_ray_t <= slot_ray_t[issue_ptr_next];
+            end
             if (frame_done) pixels_spawn_count <= 17'd0;
 
             // Issue new rays
@@ -401,9 +446,9 @@ module raymarch_core (
                 
                 case (slot_state[issue_ptr]) // This isn't state management, just grouping the SDF stuff here
                     S_MARCH: begin
-                        sdf_pos_x <= 16'(((32'(origin_x) <<< 8) + (32'(next_ray_dx) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
-                        sdf_pos_y <= 16'(((32'(origin_y) <<< 8) + (32'(next_ray_dy) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
-                        sdf_pos_z <= 16'(((32'(origin_z) <<< 8) + (32'(next_ray_dz) * 32'(slot_ray_t[issue_ptr]))) >>> 8);
+                        sdf_pos_x <= sat16(((32'(origin_x) <<< 8) + (32'(next_ray_dx) * 32'(next_ray_t))) >>> 8);
+                        sdf_pos_y <= sat16(((32'(origin_y) <<< 8) + (32'(next_ray_dy) * 32'(next_ray_t))) >>> 8);
+                        sdf_pos_z <= sat16(((32'(origin_z) <<< 8) + (32'(next_ray_dz) * 32'(next_ray_t))) >>> 8);
 
                         sdf_in_valid <= 1'b1;
                     end
@@ -446,11 +491,9 @@ module raymarch_core (
                         sdf_in_valid <= 1'b1;
                     end
                     S_SHADOW: begin
-                        // Shadow ray issue - use shadow-specific parameters
-                        sdf_pos_x <= slot_hit_x[issue_ptr] + (slot_norm_x[issue_ptr] >>> 4) + 16'((32'(light_dir_x) * 32'(slot_sh_t[issue_ptr])) >>> 8);
-                        sdf_pos_y <= slot_hit_y[issue_ptr] + (slot_norm_y[issue_ptr] >>> 4) + 16'((32'(light_dir_y) * 32'(slot_sh_t[issue_ptr])) >>> 8);
-                        sdf_pos_z <= slot_hit_z[issue_ptr] + (slot_norm_z[issue_ptr] >>> 4) + 16'((32'(light_dir_z) * 32'(slot_sh_t[issue_ptr])) >>> 8);
-
+                        sdf_pos_x    <= slot_sh_px[issue_ptr];
+                        sdf_pos_y    <= slot_sh_py[issue_ptr];
+                        sdf_pos_z    <= slot_sh_pz[issue_ptr];
                         sdf_in_valid <= 1'b1;
                     end
                     default: begin
@@ -488,7 +531,7 @@ module raymarch_core (
             if (sdf_valid) begin
                 case (slot_state[ray_tag_out])
                     S_MARCH: begin
-                        if (sdf_dist < (16'sh0008 + (slot_ray_t[ray_tag_out] >>> 6))) begin // Distance-scaled hit threshold
+                        if (sdf_dist < hit_thresh_comb) begin // Distance-scaled hit threshold
                             if ((sdf_mat_id_out == 4'd1) && !slot_underwater[ray_tag_out]) begin
                                 slot_underwater[ray_tag_out] <= 1'b1;
                                 slot_water_t[ray_tag_out]    <= slot_ray_t[ray_tag_out];
@@ -497,6 +540,7 @@ module raymarch_core (
                                 slot_water_gz[ray_tag_out]   <= sdf_grad_z[9:2];
                                 slot_water_wx[ray_tag_out]   <= sdf_pos_x_out[8:1];
                                 slot_water_wz[ray_tag_out]   <= sdf_pos_z_out[8:1];
+                                slot_water_foam[ray_tag_out] <= sdf_water_foam_out;
                                 slot_ray_t[ray_tag_out]      <= slot_ray_t[ray_tag_out] + 16'sh0020;
                             end else begin
                                 slot_hit_x[ray_tag_out]      <= sdf_pos_x_out;
@@ -526,8 +570,8 @@ module raymarch_core (
                                     slot_state[ray_tag_out] <= S_NORM_WAIT;
                                 end
                             end
-                        end else if (slot_ray_t[ray_tag_out] >= ray_t_max || slot_step_cnt[ray_tag_out] >= MAX_STEP_CNT ||
-                                     (slot_underwater[ray_tag_out] && (slot_ray_t[ray_tag_out] - slot_water_t[ray_tag_out] > 16'sh0280))) begin
+                        end else if (slot_ray_t[ray_tag_out] >= ray_t_max || slot_ray_t[ray_tag_out] < 16'sd0 || slot_step_cnt[ray_tag_out] >= MAX_STEP_CNT ||
+                                     (slot_underwater[ray_tag_out] && (slot_ray_t[ray_tag_out] - slot_water_t[ray_tag_out] > 16'sh0400))) begin
                             pipe_we         <= 1'b1;
                             pipe_hit        <= slot_underwater[ray_tag_out];
                             pipe_addr       <= ({1'b0, slot_render_y[ray_tag_out], 8'b0} + {3'b0, slot_render_y[ray_tag_out], 6'b0} + {8'b0, slot_render_x[ray_tag_out]});
@@ -549,10 +593,13 @@ module raymarch_core (
                             pipe_water_gz    <= slot_water_gz[ray_tag_out];
                             pipe_water_wx    <= slot_water_wx[ray_tag_out];
                             pipe_water_wz    <= slot_water_wz[ray_tag_out];
+                            pipe_water_foam <= slot_underwater[ray_tag_out] ? slot_water_foam[ray_tag_out] : 2'd0;
 
                             slot_active[ray_tag_out] <= 1'b0;
                         end else begin
-                            slot_ray_t[ray_tag_out]    <= slot_ray_t[ray_tag_out] + (sdf_dist >>> 2);
+                            logic signed [15:0] m_step;
+                            m_step = (sdf_dist > 16'sh4000) ? 16'sh1000 : (sdf_dist >>> 2);
+                            slot_ray_t[ray_tag_out]    <= slot_ray_t[ray_tag_out] + m_step;
                             slot_step_cnt[ray_tag_out] <= slot_step_cnt[ray_tag_out] + 16'd1;
                         end
                     end
@@ -601,9 +648,12 @@ module raymarch_core (
                             slot_active[ray_tag_out] <= 1'b0;
                         end else begin
                             slot_ao[ray_tag_out] <= (slot_mat_id[ray_tag_out] == 3'd1 || slot_mat_id[ray_tag_out] == 3'd2 || slot_mat_id[ray_tag_out] == 3'd3) ? 9'd256 : (sdf_dist <= 16'sh0000) ? 9'd128 : (sdf_dist >= 16'sh0080) ? 9'd256 : (9'd128 + {2'b0, sdf_dist[6:0]});
-                            slot_sh_t[ray_tag_out] <= 16'sh0020;
+                            slot_sh_t[ray_tag_out]     <= 16'sh0020;
+                            slot_sh_px[ray_tag_out]    <= sat16(32'(slot_hit_x[ray_tag_out]) + (32'(slot_norm_x[ray_tag_out]) >>> 4) + (32'(light_dir_x) >>> 3));
+                            slot_sh_py[ray_tag_out]    <= sat16(32'(slot_hit_y[ray_tag_out]) + (32'(slot_norm_y[ray_tag_out]) >>> 4) + (32'(light_dir_y) >>> 3));
+                            slot_sh_pz[ray_tag_out]    <= sat16(32'(slot_hit_z[ray_tag_out]) + (32'(slot_norm_z[ray_tag_out]) >>> 4) + (32'(light_dir_z) >>> 3));
                             slot_sh_steps[ray_tag_out] <= 4'd0;
-                            slot_state[ray_tag_out] <= S_SHADOW;
+                            slot_state[ray_tag_out]    <= S_SHADOW;
                         end
                         pipe_mat_id <= slot_mat_id[ray_tag_out];
                         pipe_wave_blend <= slot_wave_blend[ray_tag_out];
@@ -620,6 +670,7 @@ module raymarch_core (
                         pipe_water_gz    <= slot_water_gz[ray_tag_out];
                         pipe_water_wx    <= slot_water_wx[ray_tag_out];
                         pipe_water_wz    <= slot_water_wz[ray_tag_out];
+                        pipe_water_foam <= slot_underwater[ray_tag_out] ? slot_water_foam[ray_tag_out] : 2'd0;
 
                         //slot_active[ray_tag_out] <= 1'b0;
                     end
@@ -647,6 +698,7 @@ module raymarch_core (
                             pipe_water_gz    <= slot_water_gz[ray_tag_out];
                             pipe_water_wx    <= slot_water_wx[ray_tag_out];
                             pipe_water_wz    <= slot_water_wz[ray_tag_out];
+                            pipe_water_foam <= slot_underwater[ray_tag_out] ? slot_water_foam[ray_tag_out] : 2'd0;
 
                             slot_active[ray_tag_out] <= 1'b0;
                         end else if (slot_sh_steps[ray_tag_out] >= 4'd12 || slot_sh_t[ray_tag_out] >= 16'sh0300) begin // Clear / Max Steps
@@ -671,12 +723,16 @@ module raymarch_core (
                             pipe_water_gz    <= slot_water_gz[ray_tag_out];
                             pipe_water_wx    <= slot_water_wx[ray_tag_out];
                             pipe_water_wz    <= slot_water_wz[ray_tag_out];
+                            pipe_water_foam <= slot_underwater[ray_tag_out] ? slot_water_foam[ray_tag_out] : 2'd0;
 
                             slot_active[ray_tag_out] <= 1'b0;
-                        end else begin // Continue marching
+                        end else begin
                             logic signed [15:0] sh_step;
                             sh_step = ((sdf_dist >>> 2) < 16'sh0010) ? 16'sh0010 : (sdf_dist >>> 2);
-                            slot_sh_t[ray_tag_out] <= slot_sh_t[ray_tag_out] + sh_step;
+                            slot_sh_t[ray_tag_out]     <= slot_sh_t[ray_tag_out] + sh_step;
+                            slot_sh_px[ray_tag_out]    <= sat16(32'(slot_sh_px[ray_tag_out]) + ((32'(light_dir_x) * 32'(sh_step)) >>> 8));
+                            slot_sh_py[ray_tag_out]    <= sat16(32'(slot_sh_py[ray_tag_out]) + ((32'(light_dir_y) * 32'(sh_step)) >>> 8));
+                            slot_sh_pz[ray_tag_out]    <= sat16(32'(slot_sh_pz[ray_tag_out]) + ((32'(light_dir_z) * 32'(sh_step)) >>> 8));
                             slot_sh_steps[ray_tag_out] <= slot_sh_steps[ray_tag_out] + 4'd1;
                         end
                     end
@@ -721,6 +777,20 @@ module raymarch_core (
         .surface_mode(surface_mode),
         .tool_shape(tool_shape),
         .anim_phase(anim_phase),
+        .wave_phase(wave_phase),
+        .crest_h0(crest_h0),
+        .crest_h1(crest_h1),
+        .crest_h2(crest_h2),
+        .wave_ext(wave_ext),
+        .wave_ext_id(wave_ext_id),
+        .ramp_x(ramp_x),
+        .ramp_z(ramp_z),
+        .ramp_h(ramp_h),
+        .ramp_dir(ramp_dir),
+        .arc_x(arc_x),
+        .arc_z(arc_z),
+        .arc_depth(arc_depth),
+        .arc_dir(arc_dir),
         .water_radius(water_radius),
         .char_x(char_x),
         .char_y(char_y),
@@ -744,6 +814,7 @@ module raymarch_core (
         .grad_z_out(sdf_grad_z),
         .mat_id_out(sdf_mat_id_out),
         .wave_blend_out(sdf_wave_blend_out),
+        .water_foam_out(sdf_water_foam_out),
         .out_valid(sdf_valid),
         .ray_tag_in(ray_tag_in),
         .ray_tag_out(ray_tag_out),
@@ -873,7 +944,8 @@ module raymarch_core (
         .in_underwater(pipe_underwater),
         .water_depth(pipe_water_depth),
         .water_gx(pipe_water_gx),
-        .water_gz(pipe_water_gz)
+        .water_gz(pipe_water_gz),
+        .water_foam(pipe_water_foam)
     );
 
 endmodule
