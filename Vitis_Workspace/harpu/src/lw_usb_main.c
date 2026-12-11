@@ -1286,7 +1286,8 @@ int main() {
 				prev_wall_ride = wall_ride;
 				prev_r1 = r1_btn;
 				u8 speed_fov = (nitro_active || (mini_turbo_ticks > 0) || (slingshot_ticks > 0) || (char_speed >= 165) || (flow_combo >= 2 && char_speed >= 140)) ? 1 : 0;
-				flags = (u32)wall_ride | ((u32)speed_fov << 1) | ((u32)perfect_jump << 2);
+				flags = (u32)wall_ride | ((u32)speed_fov << 1) | ((u32)perfect_jump << 2)
+				      | ((u32)grounded << 3);
 
 				// Unclimbable Zone 0 side/south basin walls
 				if (prev_char_z < 4352 && abs((int16_t)prev_char_x) <= 8192) {
