@@ -54,6 +54,9 @@ static u8 prev_l2_down;
 static u8 prev_circle;
 static u8 prev_dpad_up;
 static u8 prev_dpad_down;
+static u8 prev_dpad_left;
+static u8 prev_dpad_right;
+static u8 ramp_persist;
 static u8 prev_cross;
 static u8 anim_en = 1;
 static u8 grounded = 0;
@@ -215,7 +218,16 @@ static u8 yaw_to_dir8(uint8_t y) {
     return map[oct];
 }
 
-static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t water_radius, uint16_t wave_phase, uint8_t h0, uint8_t h1, uint8_t h2, uint8_t anim_slow2, int16_t *out_gx, int16_t *out_gz) {
+static void aabb_push(s32 cx, s32 cz, s32 hx, s32 hz) {
+    s32 dx = char_x - cx, dz = char_z - cz;
+    s32 ax = (dx < 0) ? -dx : dx, az = (dz < 0) ? -dz : dz;
+    if (ax < hx && az < hz) {
+        if ((hz - az) <= (hx - ax)) char_z = (dz < 0) ? (cz - hz) : (cz + hz);
+        else char_x = (dx < 0) ? (cx - hx) : (cx + hx);
+    }
+}
+
+__attribute__((optimize("Os"))) static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t water_radius, uint16_t wave_phase, uint8_t h0, uint8_t h1, uint8_t h2, uint8_t anim_slow2, int16_t *out_gx, int16_t *out_gz) {
     int16_t ax = (x < 0) ? -x : x;
     int16_t wz = z - 9216;
     int16_t az = (wz < 0) ? -wz : wz;
@@ -285,23 +297,20 @@ static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t w
     }
     int16_t wall_h = 0, wall_gx = 0, wall_gz = 0;
     int16_t ax_r = (ax > 8704) ? (ax - 8704) : (8704 - ax);
-    int16_t ew_h = (ax_r < 768 && z < 4864) ? (1536 - (ax_r << 1)) : 0;
+    int16_t ew_h = (ax_r < 768 && z < 4864 && z > -10496) ? (1536 - (ax_r << 1)) : 0;
     if (z >= 4352 && z < 4864) {
         int16_t nt = (4864 - z) << 1;
         if (nt < ew_h) ew_h = nt;
+    }
+    if (z > -10496 && z < -9728) {
+        int16_t st = (z + 10496) << 1;
+        if (st < ew_h) ew_h = st;
     }
     int16_t ew_gx = (ew_h > 0) ? ((ax < 8704) ? ((x < 0) ? -512 : 512) : ((x < 0) ? 512 : -512)) : 0;
     int16_t az_r = (z + 9728 < 0) ? -(z + 9728) : (z + 9728);
     int16_t s_h  = (az_r < 768 && ax < 9472) ? (1536 - (az_r << 1)) : 0;
     int16_t s_gz = (s_h > 0) ? ((z > -9728) ? -512 : 512) : 0;
-    int16_t az_n = (z - 18432 < 0) ? -(z - 18432) : (z - 18432);
-    int16_t n_h  = (az_n < 768 && ax < 14336) ? (1536 - (az_n << 1)) : 0;
-    int16_t n_gz = (n_h > 0) ? ((z < 18432) ? 512 : -512) : 0;
-    if (n_h > ew_h && n_h > s_h) {
-        wall_h = n_h;
-        wall_gx = 0;
-        wall_gz = n_gz;
-    } else if (s_h > ew_h) {
+    if (s_h > ew_h) {
         wall_h = s_h;
         wall_gx = 0;
         wall_gz = s_gz;
@@ -399,8 +408,8 @@ static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t w
                 int32_t l32 = (int32_t)(-sz) * x + (int32_t)sx * z_lake + ((kk == 1) ? -1024 : ((kk == 2) ? 1024 : 0));
                 int32_t p32;
                 if (sx != 0 && sz != 0) {
-                    p32 = (praw >> 1) + (praw >> 2) - (praw >> 6);
-                    l32 = (l32 >> 1) + (l32 >> 2) - (l32 >> 6);
+                    p32 = (praw >> 1) + (praw >> 2);
+                    l32 = (l32 >> 1) + (l32 >> 2);
                 } else {
                     p32 = praw;
                 }
@@ -454,9 +463,25 @@ static int16_t eval_ground_y(int16_t x, int16_t z, uint8_t anim_phase, int16_t w
         wave_surf_t0     = best_w_t0;
         wave_surf_t1     = best_w_t1;
     }
-		int16_t dune_add = dh + sw_h + wall_h + crest_h_sum + rh_add - a_carve;
+    int16_t hp_h = 0, hp_gx = 0;
+    {
+        int16_t hp_dx = (x < -23552) ? (int16_t)(-23552 - x) : (int16_t)(x + 23552);
+        int16_t hp_dz = (z < 9216) ? (int16_t)(9216 - z) : (int16_t)(z - 9216);
+        if (hp_dx < 1536 && hp_dz < 2048) {
+            int16_t hp_u = (hp_dx < 1024) ? (hp_dx >> 2) : 256;
+            int16_t hp_u2 = (int16_t)(((int32_t)hp_u * hp_u) >> 8);
+            int16_t hp_raw = (hp_dx < 1024) ? (hp_u2 << 1) : (1536 - hp_dx);
+            int16_t hp_zcap = (hp_dz <= 1536) ? 512 : (2048 - hp_dz);
+            int16_t hp_h1 = (hp_raw < hp_zcap) ? hp_raw : hp_zcap;
+            if (hp_h1 > 128) {
+                hp_h = hp_h1 - 128;
+                hp_gx = (hp_dx < 1024) ? ((x < -23552) ? hp_u : -hp_u) : ((x < -23552) ? 256 : -256);
+            }
+        }
+    }
+    int16_t dune_add = dh + sw_h + wall_h + crest_h_sum + rh_add - a_carve + hp_h;
     int16_t dune_gz = gz_raw + sw_gz + wall_gz + crest_gz_sum + r_gz + a_gz;
-    int16_t dune_gx = ((xp & 0x80) ? -((gz_raw + sw_gz) >> 3) : ((gz_raw + sw_gz) >> 3)) + wall_gx + crest_gx_sum + r_gx + a_gx;
+    int16_t dune_gx = ((xp & 0x80) ? -((gz_raw + sw_gz) >> 3) : ((gz_raw + sw_gz) >> 3)) + wall_gx + crest_gx_sum + r_gx + a_gx + hp_gx;
     int16_t swell_sum = (s2t >> 1) + (s3t >> 1);
     int16_t wave_h = (int16_t)(((int32_t)swell_sum * (int32_t)wave_blend) >> 10);
     int16_t ground_y = -256 + (d1 >> 2) + (d2 >> 3) + wave_h + dune_add;
@@ -500,14 +525,30 @@ static void spatial_bin_clear(void) {
 	next_prim_id = 0;
 }
 
-static void register_prim_bins(u8 id, u16 x, u16 y, u16 z, u16 r) {
+static const s16 ruins_tbl[20][4] = {
+	{-2400, -5200,  96, 2}, { 2400, -5200,  96, 2},
+	{-4400, -3200, 112, 3}, { 4400, -3200, 112, 3},
+	{-1800, -1200,  88, 2}, { 1800, -1200,  88, 2},
+	{-5800,   400,  96, 2}, { 5800,   400,  96, 2},
+	{-3200,  2200, 112, 3}, { 3200,  2200, 112, 3},
+	{-6400, -4800,  96, 2}, { 6400, -4800,  96, 2},
+	{-4200,  5400,  96, 2}, { 4200,  5400,  96, 2},
+	{-6200,  8400, 112, 3}, { 6200,  8400, 112, 3},
+	{-3600, 11800,  96, 2}, { 3600, 11800,  96, 2},
+	{-10400, 10800, 112, 2}, {10400, 10800, 112, 2}
+};
+
+static void register_prim_bins(u8 id, u16 x, u16 y, u16 z, u16 r, u8 shape) {
 	int sx = (int)(s16)x, sy = (int)(s16)y, sz = (int)(s16)z, sr = (int)r;
-	u8 bx0 = clamp15(((sx - sr) >> 8) + 8);
-	u8 bx1 = clamp15(((sx + sr) >> 8) + 8);
-	u8 by0 = clamp15(((sy - sr) >> 8) + 8);
-	u8 by1 = clamp15(((sy + sr) >> 8) + 8);
-	u8 bz0 = clamp15(((sz - sr) >> 8) + 8);
-	u8 bz1 = clamp15(((sz + sr) >> 8) + 8);
+	int rx = (shape == 3) ? (sr << 1) : sr;
+	int ry = (shape == 2) ? (sr << 2) : sr;
+	int rz = (shape == 3) ? (sr >> 1) : sr;
+	u8 bx0 = clamp15(((sx - rx) >> 11) + 8);
+	u8 bx1 = clamp15(((sx + rx) >> 11) + 8);
+	u8 by0 = clamp15(((sy - ry) >> 8) + 8);
+	u8 by1 = clamp15(((sy + ry) >> 8) + 8);
+	u8 bz0 = clamp15(((sz - rz) >> 11) + 8);
+	u8 bz1 = clamp15(((sz + rz) >> 11) + 8);
 	u32 by, bz, bx;
 	for (by = by0; by <= by1; by++) {
 		for (bz = bz0; bz <= bz1; bz++) {
@@ -521,6 +562,21 @@ static void register_prim_bins(u8 id, u16 x, u16 y, u16 z, u16 r) {
 			}
 		}
 	}
+}
+
+static void init_world_prims(void) {
+	u8 i;
+	for (i = 0; i < 20; i++) {
+		s16 x = ruins_tbl[i][0];
+		s16 z = ruins_tbl[i][1];
+		u16 r = (u16)ruins_tbl[i][2];
+		u8 shp = (u8)ruins_tbl[i][3];
+		s16 gy = eval_ground_y(x, z, 0, 0x5000, 0, 0, 0, 0, 0, NULL, NULL);
+		s16 y = (shp == 2) ? (s16)(gy - 128) : (s16)(gy - 64);
+		write_prim(i, 1, 0, shp, r, (u16)x, (u16)y, (u16)z);
+		register_prim_bins(i, (u16)x, (u16)y, (u16)z, r, shp);
+	}
+	next_prim_id = 20;
 }
 
 BYTE GetDriverandReport() {
@@ -555,6 +611,7 @@ int main() {
 	XGpio_SetDataDirection(&phys_gpio, 1, 0x00000000);
 	XGpio_SetDataDirection(&phys_gpio, 2, 0x00000000);
 	spatial_bin_clear();
+	init_world_prims();
 	origin_x = char_x;
 	origin_y = char_y + 320;
 	origin_z = char_z - 640;
@@ -612,6 +669,7 @@ int main() {
 				u8 circle = (gamepadbuf.buf[8] & 0x40) ? 1 : 0;
 				if (circle && !prev_circle) {
 					spatial_bin_clear();
+					init_world_prims();
 					char_x = 0; char_y = 0; char_z = -7168;
 					water_radius = 0x0500; water_target = 0x0500;
 					orb_r = 96; relic_en = 1; relic_unlocked = 0; relic_homing = 0; arc_active = 0; z1_state = 0; slow_mo_ticks = 0;
@@ -624,12 +682,13 @@ int main() {
 					wave_ext = 0; wave_ext_id = 3; wave_ext_fp = 0; wave_ext_hold = 0; wave_surf_id = 3;
 					fish_x = 0; fish_z = 9216; fish_yaw = 0; fish_lfsr = 0xACE1u; fish_wander = 0; fish_off_r = 640; fish_retime = 24; fish_wdiv = 3; fish_svx = 0; fish_svy = 0;
 					drift_ticks = 0; drift_charge = 0; mini_turbo_ticks = 0; attract_idle_ticks = 0; hover_squash_fp = 0; land_pitch_dip = 0;
-					ramp_x = 0; ramp_z = 0; ramp_h = 0; ramp_dir = 2; arc_x = 0; arc_z = 0; arc_depth = 0; prompt_id = 0; slingshot_ticks = 0; drift_hint_ticks = 0; boost_bar_tx = 63; ability_bits_tx = 0; arc_hold_ticks = 0; stunt_combo = 0; air_pitch_bias = 0; arc_dir = 2; air_move_yaw = 0; flow_combo = 0; flow_pts = 0; flow_bar_tx = 0; flow_status_tx = 0; flow_status_ticks = 0; air_spin_accum = 0; wipeout_ticks = 0; gates_cleared = 0;
+					ramp_x = 0; ramp_z = 0; ramp_h = 0; ramp_dir = 2; ramp_persist = 0; arc_x = 0; arc_z = 0; arc_depth = 0; prompt_id = 0; slingshot_ticks = 0; drift_hint_ticks = 0; boost_bar_tx = 63; ability_bits_tx = 0; arc_hold_ticks = 0; stunt_combo = 0; air_pitch_bias = 0; arc_dir = 2; air_move_yaw = 0; flow_combo = 0; flow_pts = 0; flow_bar_tx = 0; flow_status_tx = 0; flow_status_ticks = 0; air_spin_accum = 0; wipeout_ticks = 0; gates_cleared = 0;
 				}
 				prev_circle = circle;
 				u8 options_btn = (gamepadbuf.buf[9] & 0x20) ? 1 : 0;
 				if (options_btn && !prev_options) {
 					spatial_bin_clear();
+					init_world_prims();
 					char_x = 0; char_y = 200; char_z = 7600;
 					water_radius = 0x5000; water_target = 0x5000;
 					orb_r = 0; relic_en = 0; relic_unlocked = 1; relic_homing = 0; arc_active = 0; z1_state = 4; slow_mo_ticks = 0;
@@ -651,11 +710,31 @@ int main() {
 				// D-Pad Up = animation toggle, D-Pad Down = debug view mode
 				u8 dpad = gamepadbuf.buf[8] & 0x0F;
 				u8 dpad_up = (dpad == 0) ? 1 : 0;
+				u8 dpad_right = (dpad == 2) ? 1 : 0;
 				u8 dpad_down = (dpad == 4) ? 1 : 0;
+				u8 dpad_left = (dpad == 6) ? 1 : 0;
 				if (dpad_up && !prev_dpad_up) anim_en ^= 1;
 				if (dpad_down && !prev_dpad_down) debug_view_mode = (debug_view_mode + 1) % 3;
+				if (dpad_left && !prev_dpad_left) {
+					ramp_x = char_x + ((512 * lut_sin((uint8_t)char_yaw)) >> 8);
+					ramp_z = char_z + ((512 * lut_cos((uint8_t)char_yaw)) >> 8);
+					ramp_dir = yaw_to_dir8((uint8_t)char_yaw);
+					ramp_h = 255;
+					ramp_persist = 1;
+				}
+				if (dpad_right && !prev_dpad_right) {
+					u16 cx = (u16)(char_x + ((384 * lut_sin((uint8_t)char_yaw)) >> 8));
+					u16 cy = (u16)char_y;
+					u16 cz = (u16)(char_z + ((384 * lut_cos((uint8_t)char_yaw)) >> 8));
+					u8 id = next_prim_id;
+					next_prim_id = (next_prim_id >= 63) ? 20 : (u8)(next_prim_id + 1);
+					write_prim(id, 1, 1, 0, 0x00A0, cx, cy, cz);
+					register_prim_bins(id, cx, cy, cz, 0x00A0, 0);
+				}
 				prev_dpad_up = dpad_up;
+				prev_dpad_right = dpad_right;
 				prev_dpad_down = dpad_down;
+				prev_dpad_left = dpad_left;
 				if (anim_en) {
 					if (++anim_div >= 3) {
 						anim_div = 0;
@@ -899,6 +978,7 @@ int main() {
 				}
 				wave_ext = wave_ext_fp >> 3;
 				if (l2_btn_surf && !wave_snap_active) {
+					ramp_persist = 0;
 					if (ramp_h == 0) {
 						ramp_x   = char_x + ((512 * lut_sin((uint8_t)char_yaw)) >> 8);
 						ramp_z   = char_z + ((512 * lut_cos((uint8_t)char_yaw)) >> 8);
@@ -906,7 +986,7 @@ int main() {
 					}
 					if (ramp_h < 247) ramp_h += 8;
 					else ramp_h = 255;
-				} else if (ramp_h > 0) {
+				} else if (!ramp_persist && ramp_h > 0) {
 					if (ramp_h > 4) ramp_h -= 4;
 					else ramp_h = 0;
 				}
@@ -929,49 +1009,42 @@ int main() {
 				
 				// Evaluate ground height and slope at character position
 				ground_y = eval_ground_y((int16_t)char_x, (int16_t)char_z, anim_phase, water_radius, wave_phase, crest_h[0], crest_h[1], crest_h[2], anim_slow2, &gx, &gz);
+				{
+					u8 ri;
+					for (ri = 0; ri < 20; ri++) {
+						s16 r = ruins_tbl[ri][2];
+						s16 shp = ruins_tbl[ri][3];
+						s32 hx = (shp == 3) ? (r << 1) : r;
+						s32 hz = (shp == 3) ? (r >> 1) : r;
+						s32 top = (shp == 2) ? (ground_y + (r << 1) + 128) : (ground_y + r);
+						if (char_y < top) aabb_push(ruins_tbl[ri][0], ruins_tbl[ri][1], hx + 24, hz + 24);
+					}
+				}
+				if (char_y < 128 && abs((int16_t)char_x) < 704 && abs((int16_t)(char_z - 7168)) < 320) {
+					if (char_y >= 48) { if (ground_y < 64) ground_y = 64; }
+					else aabb_push(0, 7168, 704, 320);
+				}
 				if (char_y < 1024 && abs((int16_t)(char_z - 7168)) < 180) {
-					s32 pdx = abs((int16_t)char_x) - 480;
-					if (pdx > -160 && pdx < 160) {
-						s32 pen_x = 160 - abs((int16_t)pdx);
-						s32 pen_z = 180 - abs((int16_t)(char_z - 7168));
-						if (pen_z <= pen_x) {
-							char_z = (char_z < 7168) ? (7168 - 180) : (7168 + 180);
-						} else {
-							s32 sgn = (char_x < 0) ? -1 : 1;
-							char_x = sgn * ((pdx < 0) ? (480 - 160) : (480 + 160));
-						}
-					}
+					aabb_push(-480, 7168, 160, 180);
+					aabb_push( 480, 7168, 160, 180);
 				}
+				if (char_y >= 600 && char_y < 960) aabb_push(0, 7168, 660, 160);
 				if (char_y < 960 && abs((int16_t)(char_z - 13312)) < 160) {
-					s32 lx2 = char_x + 8192;
-					s32 pdx2 = abs((int16_t)lx2) - 320;
-					if (pdx2 > -140 && pdx2 < 140) {
-						s32 pen_x = 140 - abs((int16_t)pdx2);
-						s32 pen_z = 160 - abs((int16_t)(char_z - 13312));
-						if (pen_z <= pen_x) char_z = (char_z < 13312) ? (13312 - 160) : (13312 + 160);
-						else char_x = -8192 + ((lx2 < 0) ? -1 : 1) * ((pdx2 < 0) ? (320 - 140) : (320 + 140));
-					}
+					aabb_push(-8512, 13312, 140, 160);
+					aabb_push(-7872, 13312, 140, 160);
 				}
-				if (char_y < 160 && abs((int16_t)(char_x - 8192)) < 600 && abs((int16_t)(char_z - 13312)) < 360) {
-					if (char_y >= 96) {
-						if (ground_y < 96) ground_y = 96;
-					} else {
-						s32 pen_x = 600 - abs((int16_t)(char_x - 8192));
-						s32 pen_z = 360 - abs((int16_t)(char_z - 13312));
-						if (pen_z <= pen_x) char_z = (char_z < 13312) ? (13312 - 360) : (13312 + 360);
-						else char_x = (char_x < 8192) ? (8192 - 600) : (8192 + 600);
-					}
+				if (char_y >= 700 && char_y < 900) aabb_push(-8192, 13312, 460, 120);
+				if (char_y < 768 && abs((int16_t)(char_x + 23552)) < 1200 && abs((int16_t)(char_z - 9216)) < 2224) {
+					s32 px, pz;
+					for (px = -24576; px <= -22528; px += 2048)
+						for (pz = 7168; pz <= 11264; pz += 4096)
+							aabb_push(px, pz, 152, 152);
 				}
-				if (char_y < 960 && abs((int16_t)(char_z - 13312)) < 120) {
-					s32 lx3 = char_x - 8192;
-					s32 pdx3 = abs((int16_t)lx3) - 448;
-					if (pdx3 > -100 && pdx3 < 100) {
-						s32 pen_x = 100 - abs((int16_t)pdx3);
-						s32 pen_z = 120 - abs((int16_t)(char_z - 13312));
-						if (pen_z <= pen_x) char_z = (char_z < 13312) ? (13312 - 120) : (13312 + 120);
-						else char_x = 8192 + ((lx3 < 0) ? -1 : 1) * ((pdx3 < 0) ? (448 - 100) : (448 + 100));
-					}
+				if (char_y >= 448 && char_y < 1344 && abs((int16_t)(char_z - 13312)) < 120) {
+					aabb_push(7744, 13312, 100, 120);
+					aabb_push(8640, 13312, 100, 120);
 				}
+				if (char_y >= 1200 && char_y < 1380) aabb_push(8192, 13312, 280, 120);
 				
 				if (!in_water && !drift_active && char_speed > 16) {
 					char_x -= (gx >> 7);
@@ -1261,14 +1334,6 @@ int main() {
 				u8 r2_btn = (gamepadbuf.buf[6] > 0x40) ? 1 : 0;
 				prev_l2_down = l2_down;
 				
-				if (r2_btn && !prev_r2_down) {
-					u16 x = (u16)(char_x + ((384 * lut_sin((uint8_t)char_yaw)) >> 8));
-					u16 y = (u16)char_y;
-					u16 z = (u16)(char_z + ((384 * lut_cos((uint8_t)char_yaw)) >> 8));
-					u8 id = next_prim_id++ & 63;
-					write_prim(id, 1, 0, 0, 0x00C0, x, y, z);
-					register_prim_bins(id, x, y, z, 0x00C0);
-				}
 				prev_r2_down = r2_btn;
 				
 				u8 r3 = (gamepadbuf.buf[9] & 0x80) ? 1 : 0;
@@ -1522,12 +1587,12 @@ int main() {
 						relic_en = 1; relic_homing = 1;
 						land_x = char_x; land_z = char_z; shockwave_r = 32;
 					}
-					if (!(gates_cleared & 4) && abs((int16_t)(char_x - 8192)) < 420 && abs((int16_t)(char_z - 13312)) < 420 && char_y > 160) {
+					if (!(gates_cleared & 4) && abs((int16_t)(char_x - 8192)) < 320 && abs((int16_t)(char_y - 896)) < 320 && abs((int16_t)(char_z - 13312)) < 180) {
 						gates_cleared |= 4;
 						water_target = 0x5000;
 						nitro_meter = 2040;
 						add_flow_pts(350);
-						relic_x = 8192; relic_y = 512; relic_z = 13312;
+						relic_x = 8192; relic_y = 896; relic_z = 13312;
 						relic_en = 1; relic_homing = 1;
 						land_x = char_x; land_z = char_z; shockwave_r = 32;
 					}

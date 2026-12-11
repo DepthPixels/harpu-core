@@ -58,11 +58,11 @@ module sdf_scene(
     input  logic        [63:0] prim_wr_data,
 
     input  logic        [3:0]  ray_tag_in,
-    (* max_fanout = 32 *) output logic [3:0] ray_tag_out,
+    (* max_fanout = 16 *) output logic [3:0] ray_tag_out,
     output logic signed [15:0] pos_x_out, pos_y_out, pos_z_out,
     output logic               is_ground_hit,
 
-    output logic signed [15:0] dist_out,
+    (* max_fanout = 16 *) output logic signed [15:0] dist_out,
     output logic signed [15:0] grad_x_out,
     output logic signed [15:0] grad_y_out,
     output logic signed [15:0] grad_z_out,
@@ -177,12 +177,13 @@ module sdf_scene(
 
     // Cycle 2: Hover-Sword box + capsule XZ octagonal norm & Y-clamp (registered at Cycle 3)
     always_comb begin : SURFER_SDF_C2
-        logic signed [15:0] sb_x, sb_y, sb_z;
+        logic signed [15:0] sb_x, sb_y, sb_z, sb_w;
         logic signed [15:0] cy_rel, cy_cl, ax_c, az_c;
         logic signed [15:0] m1, m2;
 
-        // Hover-Sword Box: bx = 0.12 (0x001F), by = 0.03 (0x0008), bz = 0.45 (0x0073)
-        sb_x = abs(r_ch_lx_d1) - 16'sh001F;
+        sb_w = (r_ch_lz_d1 > 16'sh0010) ? (16'sh0022 - (r_ch_lz_d1 >>> 2)) : 16'sh001F;
+        if (sb_w < 16'sh0006) sb_w = 16'sh0006;
+        sb_x = abs(r_ch_lx_d1) - sb_w;
         sb_y = abs(r_ch_ly_tilt) - 16'sh0008;
         sb_z = abs(r_ch_lz_d1) - 16'sh0073;
         d_sword_c2 = max3(sb_x, sb_y, sb_z);
@@ -286,14 +287,16 @@ module sdf_scene(
     logic signed [15:0] d_orb_c2;
     logic signed [15:0] r_rel_ax, r_rel_ay, r_rel_az;
     logic signed [15:0] d_rel_c1, d_rel_pipe [0:12];
-    logic signed [15:0] r_sh2_dx, r_sh2_dy, r_sh2_dz;
+    logic signed [15:0] r_sh2_dx, r_sh2_dy, r_sh2_dz, r_sh2_ax, r_sh2_az;
     logic signed [15:0] r_sh3_dx, r_sh3_dy, r_sh3_dz;
-    logic signed [15:0] sh2_arch_c1, sh3_ring_c1, sh23_orb_c1;
+    logic signed [15:0] sh2_arch_c1, d_orb2_c1, d_orb3_c1, sh3_ring_r_c1, sh3_az_c1, hp_pil_c1;
     logic               sh23_box_c1;
-    logic signed [15:0] r_sh2_arch_c2, r_sh3_ring_c2, r_sh23_orb_c2;
+    logic signed [15:0] r_sh2_arch_c2, r_d_orb2_c2, r_d_orb3_c2, r_sh3_ring_r_c2, r_sh3_az_c2, r_hp_pil_c2;
     logic               r_sh23_box_c2;
-    logic signed [15:0] d_sh23_c2, d_sh23_pipe [0:10];
-    logic               sh23_is_orb_c2, sh23_is_orb_pipe [0:10];
+    logic signed [15:0] r_d_sh2_c3, r_d_ring3_c3, r_d_hp_c3, r_d_orb_c3;
+    logic               r_sh23_box_c3;
+    logic signed [15:0] d_sh23_c3, d_sh23_pipe [0:9];
+    logic               sh23_is_orb_c3, sh23_is_orb_pipe [0:9];
     logic signed [15:0] r_pc_ax [0:7], r_pc_ay [0:7], r_pc_az [0:7];
     logic signed [15:0] r_pc_d [0:7], r_pc_m4 [0:3], r_pc_m2 [0:1];
     logic signed [15:0] d_pcarve_pipe [0:7];
@@ -303,34 +306,36 @@ module sdf_scene(
     end
 
     always_comb begin
-        logic signed [15:0] ax2, az2, sp2_w, d_sp2, d_beam2, d_orb2;
-        logic signed [15:0] ax3, ay3, az3, ring_r3, d_ring3, d_base3, d_orb3;
+        logic signed [15:0] ax2, az2, sp2_w, d_sp2, d_beam2;
+        logic signed [15:0] ax3, ay3, az3, hp_px, hp_pz;
         logic signed [15:0] d_arch_min, d_sh_min, sh_sat;
-        ax2 = abs(r_sh2_dx);
-        az2 = abs(r_sh2_dz);
+        ax2 = r_sh2_ax;
+        az2 = r_sh2_az;
         sp2_w = (r_sh2_dy > 16'sh01C0) ? 16'sh0050 : 16'sh0080;
         d_sp2 = max3(abs(ax2 - 16'sh0140) - sp2_w, abs(r_sh2_dy - 16'sh0080) - 16'sh0380, az2 - sp2_w);
         d_beam2 = max3(ax2 - 16'sh01C0, abs(r_sh2_dy - 16'sh0320) - 16'sh0040, az2 - 16'sh0058);
         sh2_arch_c1 = min2(d_sp2, d_beam2);
-        d_orb2 = gates_cleared[1] ? 16'sh1FFF : (max3(ax2, abs(r_sh2_dy - 16'sh0200), az2) - 16'sh0050);
+        d_orb2_c1 = gates_cleared[1] ? 16'sh1FFF : (max3(ax2, abs(r_sh2_dy - 16'sh0200), az2) - 16'sh0050);
 
         ax3 = abs(r_sh3_dx);
-        ay3 = abs(r_sh3_dy - 16'sh0200);
+        ay3 = abs(r_sh3_dy - 16'sh0380);
         az3 = abs(r_sh3_dz);
-        ring_r3 = max2(ax3, ay3) + (min2(ax3, ay3) >>> 2);
-        d_ring3 = max2(abs(ring_r3 - 16'sh01C0) - 16'sh0040, az3 - 16'sh0050);
-        d_base3 = max3(ax3 - 16'sh0240, abs(r_sh3_dy + 16'sh0140) - 16'sh01C0, az3 - 16'sh0140);
-        sh3_ring_c1 = min2(d_ring3, d_base3);
-        d_orb3 = gates_cleared[2] ? 16'sh1FFF : (max3(ax3, ay3, az3) - 16'sh0050);
+        sh3_ring_r_c1 = max2(ax3, ay3) + (min2(ax3, ay3) >>> 2);
+        sh3_az_c1 = az3;
+        d_orb3_c1 = gates_cleared[2] ? 16'sh1FFF : (max3(ax3, ay3, az3) - 16'sh0050);
 
-        sh23_orb_c1 = min2(d_orb2, d_orb3);
+        hp_px = abs(abs(r_sh2_dx + 16'sh3C00) - 16'sh0400);
+        hp_pz = abs(abs(r_sh2_dz + 16'sh1000) - 16'sh0800);
+        hp_pil_c1 = max3(hp_px - 16'sh0080, abs(r_sh2_dy - 16'sh0080) - 16'sh0280, hp_pz - 16'sh0080);
+
         sh23_box_c1 = ((ax2 < 16'sh0300 && az2 < 16'sh0200 && r_sh2_dy > -16'sh0300 && r_sh2_dy < 16'sh0480) ||
-                       (ax3 < 16'sh0380 && az3 < 16'sh0240 && r_sh3_dy > -16'sh0300 && r_sh3_dy < 16'sh0480));
-        d_arch_min = min2(r_sh2_arch_c2, r_sh3_ring_c2);
-        sh23_is_orb_c2 = r_sh23_box_c2 && (r_sh23_orb_c2 < d_arch_min);
-        d_sh_min = r_sh23_box_c2 ? min2(d_arch_min, r_sh23_orb_c2) : 16'sh1FFF;
+                       (ax3 < 16'sh0380 && az3 < 16'sh0240 && r_sh3_dy > 16'sh0080 && r_sh3_dy < 16'sh0680) ||
+                       (hp_px < 16'sh0200 && hp_pz < 16'sh0200 && r_sh2_dy > -16'sh0200 && r_sh2_dy < 16'sh0380));
+        d_arch_min = min2(min2(r_d_sh2_c3, r_d_ring3_c3), r_d_hp_c3);
+        sh23_is_orb_c3 = r_sh23_box_c3 && (r_d_orb_c3 < d_arch_min);
+        d_sh_min = r_sh23_box_c3 ? min2(d_arch_min, r_d_orb_c3) : 16'sh1FFF;
         sh_sat = (d_sh_min > 16'sh1FFF) ? 16'sh1FFF : ((d_sh_min < -16'sh2000) ? -16'sh2000 : d_sh_min);
-        d_sh23_c2 = sh_sat <<< 2;
+        d_sh23_c3 = sh_sat <<< 2;
     end
 
     always_comb begin
@@ -401,11 +406,14 @@ module sdf_scene(
             r_orb_ax <= 16'sh1FFF; r_orb_ay <= 16'sh1FFF; r_orb_az <= 16'sh1FFF;
             r_orb_m1 <= 16'sh1FFF; r_orb_m2 <= 16'sh1FFF; r_orb_m3 <= 16'sh1FFF;
             r_rel_ax <= 16'sh1FFF; r_rel_ay <= 16'sh1FFF; r_rel_az <= 16'sh1FFF;
-            r_sh2_dx <= 16'sh0000; r_sh2_dy <= 16'sh0000; r_sh2_dz <= 16'sh0000;
+            r_sh2_dx <= 16'sh0000; r_sh2_dy <= 16'sh0000; r_sh2_dz <= 16'sh0000; r_sh2_ax <= 16'sh0000; r_sh2_az <= 16'sh0000;
             r_sh3_dx <= 16'sh0000; r_sh3_dy <= 16'sh0000; r_sh3_dz <= 16'sh0000;
-            r_sh2_arch_c2 <= 16'sh1FFF; r_sh3_ring_c2 <= 16'sh1FFF; r_sh23_orb_c2 <= 16'sh1FFF;
+            r_sh2_arch_c2 <= 16'sh1FFF; r_sh3_ring_r_c2 <= 16'sh1FFF; r_sh3_az_c2 <= 16'sh1FFF; r_hp_pil_c2 <= 16'sh1FFF;
+            r_d_orb2_c2 <= 16'sh1FFF; r_d_orb3_c2 <= 16'sh1FFF;
             r_sh23_box_c2 <= 1'b0;
-            for (int i = 0; i < 11; i++) begin
+            r_d_sh2_c3 <= 16'sh1FFF; r_d_ring3_c3 <= 16'sh1FFF; r_d_hp_c3 <= 16'sh1FFF; r_d_orb_c3 <= 16'sh1FFF;
+            r_sh23_box_c3 <= 1'b0;
+            for (int i = 0; i < 10; i++) begin
                 d_sh23_pipe[i] <= 16'sh7FFF;
                 sh23_is_orb_pipe[i] <= 1'b0;
             end
@@ -460,16 +468,26 @@ module sdf_scene(
             r_sh2_dx <= pos_x_in + 16'sh2000;
             r_sh2_dy <= pos_y_in;
             r_sh2_dz <= pos_z_in - 16'sh3400;
+            r_sh2_ax <= abs(pos_x_in + 16'sh2000);
+            r_sh2_az <= abs(pos_z_in - 16'sh3400);
             r_sh3_dx <= pos_x_in - 16'sh2000;
             r_sh3_dy <= pos_y_in;
             r_sh3_dz <= pos_z_in - 16'sh3400;
             r_sh2_arch_c2 <= sh2_arch_c1;
-            r_sh3_ring_c2 <= sh3_ring_c1;
-            r_sh23_orb_c2 <= sh23_orb_c1;
+            r_sh3_ring_r_c2 <= sh3_ring_r_c1;
+            r_sh3_az_c2 <= sh3_az_c1;
+            r_hp_pil_c2 <= hp_pil_c1;
+            r_d_orb2_c2 <= d_orb2_c1;
+            r_d_orb3_c2 <= d_orb3_c1;
             r_sh23_box_c2 <= sh23_box_c1;
-            d_sh23_pipe[0] <= d_sh23_c2;
-            sh23_is_orb_pipe[0] <= sh23_is_orb_c2;
-            for (int i = 1; i < 11; i++) begin
+            r_d_sh2_c3    <= r_sh2_arch_c2;
+            r_d_ring3_c3  <= max2(abs(r_sh3_ring_r_c2 - 16'sh01C0) - 16'sh0040, r_sh3_az_c2 - 16'sh0050);
+            r_d_hp_c3     <= r_hp_pil_c2;
+            r_d_orb_c3    <= min2(r_d_orb2_c2, r_d_orb3_c2);
+            r_sh23_box_c3 <= r_sh23_box_c2;
+            d_sh23_pipe[0] <= d_sh23_c3;
+            sh23_is_orb_pipe[0] <= sh23_is_orb_c3;
+            for (int i = 1; i < 10; i++) begin
                 d_sh23_pipe[i] <= d_sh23_pipe[i-1];
                 sh23_is_orb_pipe[i] <= sh23_is_orb_pipe[i-1];
             end
@@ -497,20 +515,20 @@ module sdf_scene(
     logic [3:0]  r_bin_valid_c2;
     logic [63:0] prim_rd_data [0:3];
     logic signed [15:0] r_sb_ax [0:3], r_sb_ay [0:3], r_sb_az [0:3], r_sb_r [0:3];
-    logic        [1:0]  r_sb_shp [0:3];
+    logic        [1:0]  r_sb_shp [0:3], r_sb_op;
     logic        [3:0]  r_sb_en;
-    logic signed [15:0] sb_d_comb [0:3], r_sb_d [0:3], r_sb_m2 [0:1];
-    logic signed [15:0] d_sbin_pipe [0:6];
+    logic signed [15:0] sb_d_comb [0:3], r_sb_add_d [0:1], r_sb_sub_d [0:1], r_sb_add_m2, r_sb_sub_m2;
+    logic signed [15:0] d_sbin_add_pipe [0:6], d_sbin_sub_pipe [0:6];
 
     always_comb begin
         logic [3:0] bx_s, by_s, bz_s;
-        bx_s = pos_x_in[11:8] + 4'd8;
+        bx_s = pos_x_in[14:11] + 4'd8;
         by_s = pos_y_in[11:8] + 4'd8;
-        bz_s = pos_z_in[11:8] + 4'd8;
+        bz_s = pos_z_in[14:11] + 4'd8;
         bin_bram_addr = {by_s, bz_s, bx_s};
-        in_arena_c0 = (pos_x_in >= -16'sh0800 && pos_x_in < 16'sh0800 &&
+        in_arena_c0 = (pos_x_in >= -16'sh4000 && pos_x_in < 16'sh4000 &&
                        pos_y_in >= -16'sh0800 && pos_y_in < 16'sh0800 &&
-                       pos_z_in >= -16'sh0800 && pos_z_in < 16'sh0800);
+                       pos_z_in >= -16'sh4000 && pos_z_in < 16'sh4000);
     end
 
     prim_lutram prim_lutram_inst (
@@ -529,17 +547,13 @@ module sdf_scene(
     );
 
     always_comb begin
-        logic signed [15:0] m1, m2, m3;
         for (int k = 0; k < 4; k++) begin
-            if (r_sb_en[k]) begin
-                if (r_sb_shp[k] == 2'b01) begin
-                    sb_d_comb[k] = max3(r_sb_ax[k] - r_sb_r[k], r_sb_ay[k] - r_sb_r[k], r_sb_az[k] - r_sb_r[k]);
-                end else begin
-                    m1 = max3(r_sb_ax[k], r_sb_ay[k], r_sb_az[k]);
-                    m3 = min3(r_sb_ax[k], r_sb_ay[k], r_sb_az[k]);
-                    m2 = r_sb_ax[k] + r_sb_ay[k] + r_sb_az[k] - m1 - m3;
-                    sb_d_comb[k] = m1 + (m2 >>> 2) + (m3 >>> 2) - r_sb_r[k];
-                end
+            if (k < 2 && r_sb_en[k]) begin
+                logic signed [15:0] hx, hy, hz;
+                hx = (r_sb_shp[k] == 2'b11) ? (r_sb_r[k] <<< 1) : r_sb_r[k];
+                hy = (r_sb_shp[k] == 2'b10) ? (r_sb_r[k] <<< 2) : r_sb_r[k];
+                hz = (r_sb_shp[k] == 2'b11) ? (r_sb_r[k] >>> 1) : r_sb_r[k];
+                sb_d_comb[k] = max3(r_sb_ax[k] - hx, r_sb_ay[k] - hy, r_sb_az[k] - hz);
             end else begin
                 sb_d_comb[k] = 16'sh1FFF;
             end
@@ -551,40 +565,51 @@ module sdf_scene(
             in_arena_c1    <= 1'b0;
             r_bin_valid_c2 <= 4'd0;
             r_sb_en        <= 4'd0;
+            r_sb_op        <= 2'd0;
             for (int k = 0; k < 4; k++) begin
                 r_sb_ax[k]  <= 16'sh1FFF; r_sb_ay[k] <= 16'sh1FFF; r_sb_az[k] <= 16'sh1FFF;
                 r_sb_r[k]   <= 16'sh0000; r_sb_shp[k] <= 2'd0;
-                r_sb_d[k]   <= 16'sh1FFF;
             end
-            r_sb_m2[0] <= 16'sh1FFF;
-            r_sb_m2[1] <= 16'sh1FFF;
-            for (int i = 0; i < 7; i++) d_sbin_pipe[i] <= 16'sh7FFF;
+            r_sb_add_d[0] <= 16'sh1FFF; r_sb_add_d[1] <= 16'sh1FFF;
+            r_sb_sub_d[0] <= 16'sh1FFF; r_sb_sub_d[1] <= 16'sh1FFF;
+            r_sb_add_m2   <= 16'sh1FFF; r_sb_sub_m2   <= 16'sh1FFF;
+            for (int i = 0; i < 7; i++) begin
+                d_sbin_add_pipe[i] <= 16'sh7FFF;
+                d_sbin_sub_pipe[i] <= 16'sh7FFF;
+            end
         end else begin
             in_arena_c1    <= in_arena_c0;
             r_bin_valid_c2 <= {
-                (bin_bram_dout[31:24] != 8'hFF) && in_arena_c1,
-                (bin_bram_dout[23:16] != 8'hFF) && in_arena_c1,
+                2'b00,
                 (bin_bram_dout[15:8]  != 8'hFF) && in_arena_c1,
                 (bin_bram_dout[7:0]   != 8'hFF) && in_arena_c1
             };
-            for (int k = 0; k < 4; k++) begin
+            for (int k = 0; k < 2; k++) begin
+                logic signed [15:0] dy_sb;
+                dy_sb = pos_y[1] - $signed(prim_rd_data[k][31:16]);
                 r_sb_en[k]  <= r_bin_valid_c2[k] && prim_rd_data[k][63];
+                r_sb_op[k]  <= prim_rd_data[k][62];
                 r_sb_shp[k] <= prim_rd_data[k][61:60];
                 r_sb_r[k]   <= $signed({4'd0, prim_rd_data[k][59:48]});
-                r_sb_ax[k]  <= abs(pos_x[1] - $signed(prim_rd_data[k][47:32]));
-                r_sb_ay[k]  <= abs(pos_y[1] - $signed(prim_rd_data[k][31:16]));
-                r_sb_az[k]  <= abs(pos_z[1] - $signed(prim_rd_data[k][15:0]));
-                r_sb_d[k]   <= sb_d_comb[k];
+                r_sb_ax[k]  <= abs((pos_x[1] - $signed(prim_rd_data[k][47:32])) + (prim_rd_data[k][38] ? (dy_sb >>> 3) : -(dy_sb >>> 3)));
+                r_sb_ay[k]  <= abs(dy_sb);
+                r_sb_az[k]  <= abs((pos_z[1] - $signed(prim_rd_data[k][15:0]))  + (prim_rd_data[k][39] ? (dy_sb >>> 3) : -(dy_sb >>> 3)));
+                r_sb_add_d[k] <= !r_sb_op[k] ? sb_d_comb[k] : 16'sh1FFF;
+                r_sb_sub_d[k] <=  r_sb_op[k] ? sb_d_comb[k] : 16'sh1FFF;
             end
-            r_sb_m2[0] <= min2(r_sb_d[0], r_sb_d[1]);
-            r_sb_m2[1] <= min2(r_sb_d[2], r_sb_d[3]);
+            r_sb_add_m2 <= min2(r_sb_add_d[0], r_sb_add_d[1]);
+            r_sb_sub_m2 <= min2(r_sb_sub_d[0], r_sb_sub_d[1]);
             begin
-                logic signed [15:0] sb_min, sb_sat;
-                sb_min = min2(r_sb_m2[0], r_sb_m2[1]);
-                sb_sat = (sb_min > 16'sh1FFF) ? 16'sh1FFF : ((sb_min < -16'sh2000) ? -16'sh2000 : sb_min);
-                d_sbin_pipe[0] <= sb_sat <<< 2;
+                logic signed [15:0] add_sat, sub_sat;
+                add_sat = (r_sb_add_m2 > 16'sh1FFF) ? 16'sh1FFF : ((r_sb_add_m2 < -16'sh2000) ? -16'sh2000 : r_sb_add_m2);
+                sub_sat = (r_sb_sub_m2 > 16'sh1FFF) ? 16'sh1FFF : ((r_sb_sub_m2 < -16'sh2000) ? -16'sh2000 : r_sb_sub_m2);
+                d_sbin_add_pipe[0] <= add_sat <<< 2;
+                d_sbin_sub_pipe[0] <= sub_sat <<< 2;
             end
-            for (int i = 1; i < 7; i++) d_sbin_pipe[i] <= d_sbin_pipe[i-1];
+            for (int i = 1; i < 7; i++) begin
+                d_sbin_add_pipe[i] <= d_sbin_add_pipe[i-1];
+                d_sbin_sub_pipe[i] <= d_sbin_sub_pipe[i-1];
+            end
         end
     end
 
@@ -607,7 +632,7 @@ module sdf_scene(
     logic signed [15:0] d_coral_c12;
     logic signed [15:0] cx_c2d, cz_c2d, bloom_r_c2d;
     logic        coral_valid_c2d;
-    logic signed [15:0] r_u_b_c0d, r_sw_u_c0d, r_wall_h_c0d, r_wall_gx_c0d, r_wall_gz_c0d;
+    logic signed [15:0] r_u_b_c0d, r_sw_u_c0d;
     logic               r_zw_neg_c0d, r_sw_neg_c0d, r_xp_sign_c0d, r_ax_ok_c0d;
     logic fish_valid_c2_d3;
     logic signed [15:0] fx_wig_c2_d3, fz_c2_d3, y_arc_c2_d3;
@@ -713,7 +738,7 @@ module sdf_scene(
             logic signed [15:0] abs_fx, abs_fy, abs_fz, abs_fz_wig, L, az;
             logic signed [15:0] d_fish_raw, d_fish_q6_10;
 
-            r_d_gm <= d_ground_pipe[5];
+            r_d_gm <= d_ground_pipe[4];
             begin
                 logic signed [15:0] foam_thresh;
                 foam_thresh = 16'sd104 - $signed({10'd0, lip_pipe[8], 3'd0});
@@ -731,8 +756,11 @@ module sdf_scene(
                 end
             end
 
-            d_all_c        = min2(d_pcarve_pipe[7], d_sbin_pipe[6]);
-            r_d_pil_carved <= d_pil_pipe[9];
+            begin
+                logic signed [15:0] d_pil_u;
+                d_pil_u = min2(d_pil_pipe[9], d_sbin_add_pipe[6]);
+                r_d_pil_carved <= (d_sbin_sub_pipe[6] < 16'sh4000) ? max2(d_pil_u, -d_sbin_sub_pipe[6]) : d_pil_u;
+            end
             r_pil_mat_id   <= 4'd5;
 
             // Cycle 1: randomized coral cell jitter & density
@@ -1182,11 +1210,12 @@ module sdf_scene(
     logic signed [15:0] caust_h, caust_gx, caust_gz;
     logic signed [15:0] r_s2t, r_s3t, s2t_c3, s3t_c3;
     logic [7:0]         r_wb_c3;
-    logic signed [15:0] r_wave_h, r_caust_h, r_height_base, r_height_seabed, r_pos_y_c3;
+    logic signed [15:0] r_wave_h, r_caust_h, r_height_base, r_height_seabed, r_pos_y_c3, r_pos_y_c3_d2;
     logic signed [15:0] r_caust_h_d1, r_height_base_d1, r_height_seabed_d1;
-    logic signed [15:0] r_dune_h_d1, r_dune_h_d2;
-    logic signed [15:0] r_wall_h_c3, r_wall_h_c3_d1, r_wall_h_c3_d2;
-    logic signed [15:0] r_wall_dist_c3, r_wall_dist_c3_d1, r_wall_dist_c3_d2;
+    logic signed [15:0] r_troch1_c3b, r_troch_d2_c3b, r_g_sum_c3b, r_dune_base_c3b, r_h_sum_c3b, r_dy_g_sat_c3d, dy_g_sat_c3c;
+    logic signed [15:0] r_dune_h_d1, r_dune_h_d2, r_dune_h_d3;
+    logic signed [15:0] r_wall_h_c3, r_wall_h_c3_d1, r_wall_h_c3_d2, r_wall_h_c3_d3;
+    logic signed [15:0] r_wall_dist_c3, r_wall_dist_c3_d1, r_wall_dist_c3_d2, r_wall_dist_c3_d3;
     logic               r_uw_c3, r_uw_c3_d1;
     logic signed [15:0] wave_h, cos2_s, rip_w, rip2_w;
     logic signed [15:0] r_dune_h, r_dune_gx, r_dune_gz;
@@ -1195,19 +1224,28 @@ module sdf_scene(
     logic [1:0] r_water_foam_gm;
     logic [2:0]  lip_pipe [0:8];
     logic signed [15:0] r_u_b_c1, r_sw_u_c1, r_wall_h_c1, r_wall_gx_c1, r_wall_gz_c1, r_wall_dist_c1;
+    logic signed [15:0] r_water_rad_m256, r_m_z_c1;
     logic               r_zw_neg_c1, r_sw_neg_c1, r_xp_sign_c1, r_ax_ok_c1;
     logic signed [15:0] r_bell_b_c2, r_sw_bell_c2, r_u_b_c2, r_sw_u_c2;
     logic signed [15:0] r_wall_h_c2, r_wall_gx_c2, r_wall_gz_c2, r_wall_dist_c2;
     logic               r_zw_neg_c2, r_sw_neg_c2, r_xp_sign_c2, r_ax_ok_c2;
-    logic signed [15:0] u_b_c0, sw_u_c0, wall_h_c0, wall_gx_c0, wall_gz_c0, wall_dist_c0;
-    logic signed [15:0] r_wall_dist_c0d;
+    logic signed [15:0] u_b_c0, sw_z_c0, sw_tx_c0, wall_ax_r_c0, wall_az_r_c0, wall_px_c0, wall_pz_c0;
+    logic               sw_on_c0, wall_ax_lt_c0, wall_ax_in_c0;
+    logic signed [15:0] r_sw_z_c0d, r_sw_tx_c0d, r_wall_ax_r_c0d, r_wall_az_r_c0d, r_wall_px_c0d, r_wall_pz_c0d;
+    logic               r_sw_on_c0d, r_wall_ax_lt_c0d, r_wall_ax_in_c0d;
+    logic signed [15:0] hp_u_c0, hp_dx_c0, hp_dz_c0, r_hp_u_c0d, r_hp_dx_c0d, r_hp_dz_c0d, r_hp_u_c1, r_hp_dx_c1, r_hp_dz_c1, r_hp_h_c2, r_hp_gx_c2;
+    logic               hp_in_c0, hp_neg_c0, r_hp_in_c0d, r_hp_neg_c0d, r_hp_in_c1, r_hp_neg_c1;
+    logic signed [15:0] r_h_sum_c3, r_dune_base_c3, dune_base_c2, h_sum_c2;
+    logic [4:0] r_g_k [0:2];
     logic               zw_neg_c0, sw_neg_c0, xp_sign_c0, ax_ok_c0;
     logic signed [15:0] bell_b_c1, sw_bell_c1;
     logic signed [15:0] ramp_al_c0, ramp_lt_c0, r_ramp_al_c0d, r_ramp_lt_c0d;
+    logic               ramp_diag_c0, r_ramp_diag_c0d;
     logic signed [15:0] ramp_pa_c1_comb, ramp_pl_c1_comb, r_ramp_pa_c1, r_ramp_pl_c1;
     logic signed [15:0] bell_ramp_c1, r_bell_ramp_c2;
     logic               ramp_neg_c1_comb, r_ramp_neg_c1, r_ramp_neg_c2;
     logic signed [15:0] arc_al_c0, arc_lt_c0, r_arc_al_c0d, r_arc_lt_c0d;
+    logic               arc_diag_c0, r_arc_diag_c0d;
     logic signed [15:0] u_arc_c1_comb, r_u_arc_c1, r_u_arc_c2;
     logic signed [15:0] bell_arc_c1, r_bell_arc_c2;
     logic               arc_neg_c1_comb, r_arc_neg_c1, r_arc_neg_c2;
@@ -1262,12 +1300,12 @@ module sdf_scene(
             wave_blend_c1 = depth_c1[8:1];
         end
 
-        if (abs(depth_c1) < 16'sh0008 && pos_z[0] > 16'sd5624) begin
-            mat_id_out_comb = 3'd2; // Thin Foam Edge
-        end else if (depth_c1 > 16'sh0000) begin
-            mat_id_out_comb = 3'd1; // Water
+        if (abs(depth_c1) < 16'sh0008 && pos_z[0] > 16'sd5624 && pos_y[0] < 16'sh0280) begin
+            mat_id_out_comb = 3'd2;
+        end else if (depth_c1 > 16'sh0000 && pos_y[0] < 16'sh0280) begin
+            mat_id_out_comb = 3'd1;
         end else begin
-            mat_id_out_comb = 3'd3; // Sand
+            mat_id_out_comb = 3'd3;
         end
 
         dune_d1_c1 = 16'sd0;
@@ -1302,60 +1340,33 @@ module sdf_scene(
         end
         if (u_b_c0 > 16'sd256) u_b_c0 = 16'sd256;
 
-        if (pos_z_in < 16'sd4352) begin
-            sw_z = pos_z_in + 16'sd2048 + ($signed({8'd0, xt_b}) - 16'sd64);
-            sw_az = (sw_z < 16'sd0) ? -sw_z : sw_z;
-            sw_neg_c0 = (sw_z < 16'sd0);
-            sw_u_raw = (sw_az >= 16'sd1536) ? 16'sd256 : ((sw_az >>> 3) + (sw_az >>> 5) + (sw_az >>> 7));
-            if (ax_b <= 16'sd5120) begin
-                sw_tx = 16'sd256;
-            end else if (ax_b >= 16'sd7168) begin
-                sw_tx = 16'sd0;
-            end else begin
-                sw_tx = 16'sd256 - ((ax_b - 16'sd5120) >>> 3);
-            end
-            sw_u_c0 = sw_u_raw + (16'sd256 - sw_tx);
-            if (sw_u_c0 > 16'sd256) sw_u_c0 = 16'sd256;
+        sw_z_c0   = pos_z_in + 16'sd2048 + ($signed({8'd0, xt_b}) - 16'sd64);
+        sw_on_c0  = (pos_z_in < 16'sd4352);
+        sw_neg_c0 = sw_on_c0 && (sw_z_c0 < 16'sd0);
+        if (ax_b <= 16'sd5120) begin
+            sw_tx_c0 = 16'sd256;
+        end else if (ax_b >= 16'sd7168) begin
+            sw_tx_c0 = 16'sd0;
         end else begin
-            sw_neg_c0 = 1'b0;
-            sw_u_c0   = 16'sd256;
+            sw_tx_c0 = 16'sd256 - ((ax_b - 16'sd5120) >>> 3);
         end
 
+        hp_dx_c0  = abs(pos_x_in + 16'sd23552);
+        hp_dz_c0  = abs(pos_z_in - 16'sd9216);
+        hp_u_c0   = (hp_dx_c0 < 16'sd1024) ? (hp_dx_c0 >>> 2) : 16'sd256;
+        hp_in_c0  = (hp_dx_c0 < 16'sd1536 && hp_dz_c0 < 16'sd2048);
+        hp_neg_c0 = (pos_x_in < -16'sd23552);
+
         begin
-            logic signed [15:0] ax_r, az_r, az_n, ew_h, ew_gx, s_h, s_gz, n_h, n_gz;
-            wall_h_c0    = 16'sd0;
-            wall_gx_c0   = 16'sd0;
-            wall_gz_c0   = 16'sd0;
-            wall_dist_c0 = 16'sd16384;
-            ax_r = abs(ax_b - 16'sd8704);
-            ew_h = (ax_r < 16'sd768 && pos_z_in < 16'sd4864) ? (16'sd1536 - (ax_r <<< 1)) : 16'sd0;
-            if (pos_z_in >= 16'sd4352 && pos_z_in < 16'sd4864) begin
-                logic signed [15:0] nt;
-                nt = (16'sd4864 - pos_z_in) <<< 1;
-                if (nt < ew_h) ew_h = nt;
-            end
-            ew_gx = (ew_h > 16'sd0) ? ((ax_b < 16'sd8704) ? ((pos_x_in < 16'sd0) ? -16'sd512 : 16'sd512) : ((pos_x_in < 16'sd0) ? 16'sd512 : -16'sd512)) : 16'sd0;
-            az_r = abs(pos_z_in + 16'sd9728);
-            s_h  = (az_r < 16'sd768 && ax_b < 16'sd9472) ? (16'sd1536 - (az_r <<< 1)) : 16'sd0;
-            s_gz = (s_h > 16'sd0) ? ((pos_z_in > -16'sd9728) ? -16'sd512 : 16'sd512) : 16'sd0;
-            az_n = abs(pos_z_in - 16'sd18432);
-            n_h  = (az_n < 16'sd768 && ax_b < 16'sd14336) ? (16'sd1536 - (az_n <<< 1)) : 16'sd0;
-            n_gz = (n_h > 16'sd0) ? ((pos_z_in < 16'sd18432) ? 16'sd512 : -16'sd512) : 16'sd0;
-            if (n_h > ew_h && n_h > s_h) begin
-                wall_h_c0  = n_h;
-                wall_gx_c0 = 16'sd0;
-                wall_gz_c0 = n_gz;
-            end else if (s_h > ew_h) begin
-                wall_h_c0  = s_h;
-                wall_gx_c0 = 16'sd0;
-                wall_gz_c0 = s_gz;
-            end else begin
-                wall_h_c0  = ew_h;
-                wall_gx_c0 = ew_gx;
-            end
+            wall_ax_r_c0  = abs(ax_b - 16'sd8704);
+            wall_az_r_c0  = abs(pos_z_in + 16'sd9728);
+            wall_px_c0    = pos_x_in;
+            wall_pz_c0    = pos_z_in;
+            wall_ax_lt_c0 = (ax_b < 16'sd8704);
+            wall_ax_in_c0 = (ax_b < 16'sd9472);
             begin
                 logic signed [15:0] rsx, rsz, rdx, rdz, rx_t, rz_t, rlx_t, rlz_t;
-                logic signed [17:0] r_al_raw, r_al, r_lt_raw, r_lt_abs, r_lt;
+                logic signed [17:0] r_al_raw, r_lt_raw, r_lt_abs0;
                 case (ramp_dir)
                     3'd0:    begin rsx =  16'sd1; rsz =  16'sd0; end
                     3'd1:    begin rsx = -16'sd1; rsz =  16'sd0; end
@@ -1374,20 +1385,14 @@ module sdf_scene(
                 rlz_t = (rsx == 16'sd0) ? 16'sd0 : ((rsx > 16'sd0) ? rdz : -rdz);
                 r_al_raw = 18'(rx_t) + 18'(rz_t);
                 r_lt_raw = 18'(rlx_t) + 18'(rlz_t);
-                r_lt_abs = (r_lt_raw < 18'sd0) ? -r_lt_raw : r_lt_raw;
-                if ((rsx != 16'sd0) && (rsz != 16'sd0)) begin
-                    r_al = (r_al_raw >>> 1) + (r_al_raw >>> 2) - (r_al_raw >>> 6);
-                    r_lt = (r_lt_abs >>> 1) + (r_lt_abs >>> 2) - (r_lt_abs >>> 6);
-                end else begin
-                    r_al = r_al_raw;
-                    r_lt = r_lt_abs;
-                end
-                ramp_al_c0 = (r_al > 18'sd1024) ? 16'sd1024 : ((r_al < -18'sd1024) ? -16'sd1024 : 16'(r_al));
-                ramp_lt_c0 = (r_lt > 18'sd1024) ? 16'sd1024 : 16'(r_lt);
+                r_lt_abs0 = (r_lt_raw < 18'sd0) ? -r_lt_raw : r_lt_raw;
+                ramp_diag_c0 = (rsx != 16'sd0) && (rsz != 16'sd0);
+                ramp_al_c0 = (r_al_raw > 18'sd4096) ? 16'sd4096 : ((r_al_raw < -18'sd4096) ? -16'sd4096 : 16'(r_al_raw));
+                ramp_lt_c0 = (r_lt_abs0 > 18'sd4096) ? 16'sd4096 : 16'(r_lt_abs0);
 
                 begin
                     logic signed [15:0] asx, asz, adx_s, adz_s, ax_t, az_t, alx_t, alz_t;
-                    logic signed [17:0] a_al_raw, a_al, a_lt_raw, a_lt_abs, a_lt;
+                    logic signed [17:0] a_al_raw, a_lt_raw, a_lt_abs0;
                     case (arc_dir)
                         3'd0:    begin asx =  16'sd1; asz =  16'sd0; end
                         3'd1:    begin asx = -16'sd1; asz =  16'sd0; end
@@ -1406,16 +1411,10 @@ module sdf_scene(
                     alz_t = (asx == 16'sd0) ? 16'sd0 : ((asx > 16'sd0) ? adz_s : -adz_s);
                     a_al_raw = 18'(ax_t) + 18'(az_t);
                     a_lt_raw = 18'(alx_t) + 18'(alz_t);
-                    a_lt_abs = (a_lt_raw < 18'sd0) ? -a_lt_raw : a_lt_raw;
-                    if ((asx != 16'sd0) && (asz != 16'sd0)) begin
-                        a_al = (a_al_raw >>> 1) + (a_al_raw >>> 2) - (a_al_raw >>> 6);
-                        a_lt = (a_lt_abs >>> 1) + (a_lt_abs >>> 2) - (a_lt_abs >>> 6);
-                    end else begin
-                        a_al = a_al_raw;
-                        a_lt = a_lt_abs;
-                    end
-                    arc_al_c0 = (a_al > 18'sd2048) ? 16'sd2048 : ((a_al < -18'sd2048) ? -16'sd2048 : 16'(a_al));
-                    arc_lt_c0 = (a_lt > 18'sd1024) ? 16'sd1024 : 16'(a_lt);
+                    a_lt_abs0 = (a_lt_raw < 18'sd0) ? -a_lt_raw : a_lt_raw;
+                    arc_diag_c0 = (asx != 16'sd0) && (asz != 16'sd0);
+                    arc_al_c0 = (a_al_raw > 18'sd4096) ? 16'sd4096 : ((a_al_raw < -18'sd4096) ? -16'sd4096 : 16'(a_al_raw));
+                    arc_lt_c0 = (a_lt_abs0 > 18'sd4096) ? 16'sd4096 : 16'(a_lt_abs0);
                 end
             end
         end
@@ -1448,8 +1447,8 @@ module sdf_scene(
             l32_abs = (l32_raw < 18'sd0) ? -l32_raw : l32_raw;
 
             if ((sx != 16'sd0) && (sz != 16'sd0)) begin
-                p32    = (praw    >>> 1) + (praw    >>> 2) - (praw    >>> 6);
-                l32_sc = (l32_abs >>> 1) + (l32_abs >>> 2) - (l32_abs >>> 6);
+                p32    = (praw    >>> 1) + (praw    >>> 2);
+                l32_sc = (l32_abs >>> 1) + (l32_abs >>> 2);
             end else begin
                 p32    = praw;
                 l32_sc = l32_abs;
@@ -1468,8 +1467,8 @@ module sdf_scene(
 
     always_comb begin
         logic signed [15:0] m_rad, m_z, edge_margin, edge_off, ext_len, t0_base, t1_base;
-        m_rad       = (water_radius - 16'sd256) - r_world_radius;
-        m_z         = pos_z[0] - 16'sd5888;
+        m_rad       = r_water_rad_m256 - r_world_radius;
+        m_z         = r_m_z_c1;
         edge_margin = (m_rad < m_z) ? m_rad : m_z;
         if (edge_margin <= 16'sd0)         edge_off = 16'sd256;
         else if (edge_margin >= 16'sd1024) edge_off = 16'sd0;
@@ -1493,27 +1492,32 @@ module sdf_scene(
 
     always_comb begin
         logic signed [15:0] a_ua, a_ul, a_usum;
-        ramp_neg_c1_comb = (r_ramp_al_c0d < 16'sd0);
-        if (ramp_h == 8'd0 || r_ramp_al_c0d <= -16'sd512 || r_ramp_al_c0d >= 16'sd128)
+        logic signed [15:0] r_al_c1, r_lt_c1, r_lt_abs1, a_al_c1, a_lt_c1, a_lt_abs1;
+        r_al_c1 = r_ramp_diag_c0d ? ((r_ramp_al_c0d >>> 1) + (r_ramp_al_c0d >>> 2)) : r_ramp_al_c0d;
+        r_lt_c1 = r_ramp_diag_c0d ? ((r_ramp_lt_c0d >>> 1) + (r_ramp_lt_c0d >>> 2)) : r_ramp_lt_c0d;
+        ramp_neg_c1_comb = (r_al_c1 < 16'sd0);
+        if (ramp_h == 8'd0 || r_al_c1 <= -16'sd512 || r_al_c1 >= 16'sd128)
             ramp_pa_c1_comb = 16'sd0;
-        else if (r_ramp_al_c0d <= 16'sd0)
-            ramp_pa_c1_comb = (r_ramp_al_c0d + 16'sd512) >>> 1;
+        else if (r_al_c1 <= 16'sd0)
+            ramp_pa_c1_comb = (r_al_c1 + 16'sd512) >>> 1;
         else
-            ramp_pa_c1_comb = 16'sd256 - (r_ramp_al_c0d <<< 1);
+            ramp_pa_c1_comb = 16'sd256 - (r_al_c1 <<< 1);
 
-        if (ramp_h == 8'd0 || r_ramp_lt_c0d >= 16'sd352)
+        if (ramp_h == 8'd0 || r_lt_c1 >= 16'sd352)
             ramp_pl_c1_comb = 16'sd0;
-        else if (r_ramp_lt_c0d <= 16'sd224)
+        else if (r_lt_c1 <= 16'sd224)
             ramp_pl_c1_comb = 16'sd256;
         else
-            ramp_pl_c1_comb = 16'sd256 - ((r_ramp_lt_c0d - 16'sd224) <<< 1);
+            ramp_pl_c1_comb = 16'sd256 - ((r_lt_c1 - 16'sd224) <<< 1);
 
-        arc_neg_c1_comb = (r_arc_al_c0d < 16'sd0);
-        if (r_arc_al_c0d < 16'sd0)
-            a_ua = ((-r_arc_al_c0d) >= 16'sd384) ? 16'sd256 : (((-r_arc_al_c0d) >>> 1) + ((-r_arc_al_c0d) >>> 3) + ((-r_arc_al_c0d) >>> 4));
+        a_al_c1 = r_arc_diag_c0d ? ((r_arc_al_c0d >>> 1) + (r_arc_al_c0d >>> 2)) : r_arc_al_c0d;
+        a_lt_c1 = r_arc_diag_c0d ? ((r_arc_lt_c0d >>> 1) + (r_arc_lt_c0d >>> 2)) : r_arc_lt_c0d;
+        arc_neg_c1_comb = (a_al_c1 < 16'sd0);
+        if (a_al_c1 < 16'sd0)
+            a_ua = ((-a_al_c1) >= 16'sd384) ? 16'sd256 : (((-a_al_c1) >>> 1) + ((-a_al_c1) >>> 3) + ((-a_al_c1) >>> 4));
         else
-            a_ua = (r_arc_al_c0d >= 16'sd1536) ? 16'sd256 : ((r_arc_al_c0d >>> 3) + (r_arc_al_c0d >>> 5) + (r_arc_al_c0d >>> 6));
-        a_ul   = (r_arc_lt_c0d >= 16'sd384) ? 16'sd256 : ((r_arc_lt_c0d >>> 1) + (r_arc_lt_c0d >>> 3) + (r_arc_lt_c0d >>> 4));
+            a_ua = (a_al_c1 >= 16'sd1536) ? 16'sd256 : ((a_al_c1 >>> 3) + (a_al_c1 >>> 5) + (a_al_c1 >>> 6));
+        a_ul   = (a_lt_c1 >= 16'sd384) ? 16'sd256 : ((a_lt_c1 >>> 1) + (a_lt_c1 >>> 3) + (a_lt_c1 >>> 4));
         a_usum = a_ua + a_ul;
         u_arc_c1_comb = (arc_depth == 8'd0 || a_usum > 16'sd256) ? 16'sd256 : a_usum;
     end
@@ -1528,7 +1532,7 @@ module sdf_scene(
         bell_ramp_c1 = 16'((32'(r_ramp_pa_c1) * 32'(r_ramp_pl_c1)) >>> 8);
         bell_arc_c1  = 16'sd256 - 16'((32'(r_u_arc_c1)  * 32'(r_u_arc_c1))  >>> 8);
         for (int k = 0; k < 3; k++) begin
-            bell_c1[k] = 16'sd256 - 16'((32'(r_u_c1[k]) * 32'(r_u_c1[k])) >>> 8);
+            bell_c1[k] = 16'sd256 - 16'((18'(r_u_c1[k][8:0]) * 18'(r_u_c1[k][8:0])) >>> 8);
         end
     end
 
@@ -1539,7 +1543,6 @@ module sdf_scene(
         logic signed [15:0] h_sum, gz_sum, gx_sum;
         logic [2:0] hk;
         logic [4:0] g_k;
-        logic [8:0] off_k;
         logic signed [15:0] sx, sz;
         b2_b    = 16'((32'(r_bell_b_c2) * 32'(r_bell_b_c2)) >>> 8);
         ub_prod = 16'((32'(r_u_b_c2) * 32'(r_bell_b_c2)) >>> 8);
@@ -1578,14 +1581,7 @@ module sdf_scene(
             endcase
             b2_k = 16'((32'(r_bell_c2[k]) * 32'(r_bell_c2[k])) >>> 8);
             h_k  = b2_k <<< 1;
-            off_k = ({1'b0, wave_phase} - 10'(171 * k)) & 10'd511;
-            if (off_k < 9'd64) begin
-                g_k = 5'd16 - 5'((off_k + 9'd3) >>> 2);
-            end else if (off_k < 9'd128) begin
-                g_k = 5'((off_k - 9'd64) >>> 2);
-            end else begin
-                g_k = 5'd16;
-            end
+            g_k  = r_g_k[k];
             scaled_k = (g_k[4] ? h_k : (g_k[3] ? (h_k >>> 1) : (g_k[2] ? (h_k >>> 2) : 16'sd0)))
                      + (g_k[1] ? (h_k >>> 3) : 16'sd0);
             prod_k = 16'((32'(r_u_c2[k]) * 32'(r_bell_c2[k])) >>> 8);
@@ -1642,9 +1638,10 @@ module sdf_scene(
             a_gx    = (asx2 == 16'sd0) ? 16'sd0 : ((asx2 > 16'sd0) ? -a_gmag : a_gmag);
             a_gz    = (asz2 == 16'sd0) ? 16'sd0 : ((asz2 > 16'sd0) ? -a_gmag : a_gmag);
 
-            dune_h_c2  = dh_raw + sw_h + r_wall_h_c2 + h_sum + rh_add - a_carve;
-            dune_gz_c2 = gz_raw + sw_gz + r_wall_gz_c2 + gz_sum + r_gz + a_gz;
-            dune_gx_c2 = (r_xp_sign_c2 ? -((gz_raw + sw_gz) >>> 3) : ((gz_raw + sw_gz) >>> 3)) + r_wall_gx_c2 + gx_sum + r_gx + a_gx;
+            dune_base_c2 = dh_raw + sw_h + r_wall_h_c2 + rh_add - a_carve + r_hp_h_c2;
+            h_sum_c2     = h_sum;
+            dune_gz_c2   = gz_raw + sw_gz + r_wall_gz_c2 + gz_sum + r_gz + a_gz;
+            dune_gx_c2 = (r_xp_sign_c2 ? -((gz_raw + sw_gz) >>> 3) : ((gz_raw + sw_gz) >>> 3)) + r_wall_gx_c2 + gx_sum + r_gx + a_gx + r_hp_gx_c2;
         end
         wave_tier_c2 = (h_sum <= 16'sd0) ? 3'd0 : (h_sum >= 16'sd510) ? 3'd7 : (h_sum >= 16'sd416) ? 3'd6 : h_sum[8:6];
     end
@@ -1729,6 +1726,8 @@ module sdf_scene(
         end else begin
             // Cycle 1 registers
             r_world_radius   <= world_radius_c0;
+            r_water_rad_m256 <= water_radius - 16'sd256;
+            r_m_z_c1         <= pos_z_in - 16'sd5888;
             r_theta1_base    <= pos_x_in[10:3] + pos_z_in[11:4];
             r_theta2_base    <= pos_z_in[9:2]  - pos_x_in[9:2];
             r_theta_d2_base  <= pos_z_in[11:4] - pos_x_in[10:3];
@@ -1799,31 +1798,108 @@ module sdf_scene(
         r_s3t           <= s3t_c3;
         r_wb_c3         <= wave_blend_pipe[2];
         r_caust_h       <= caust_h;
-        // Dune/Wall 3-stage pipeline registers (Cycle 0->1, Cycle 1->2, Cycle 2->3)
-        r_u_b_c0d     <= u_b_c0;
-        r_sw_u_c0d    <= sw_u_c0;
-        r_wall_h_c0d    <= wall_h_c0;
-        r_wall_gx_c0d   <= wall_gx_c0;
-        r_wall_gz_c0d   <= wall_gz_c0;
-        r_wall_dist_c0d <= wall_dist_c0;
-        r_zw_neg_c0d    <= zw_neg_c0;
-        r_sw_neg_c0d    <= sw_neg_c0;
-        r_xp_sign_c0d   <= xp_sign_c0;
-        r_ax_ok_c0d     <= ax_ok_c0;
-        r_u_b_c1        <= r_u_b_c0d;
-        r_sw_u_c1       <= r_sw_u_c0d;
-        r_wall_h_c1     <= r_wall_h_c0d;
-        r_wall_gx_c1    <= r_wall_gx_c0d;
-        r_wall_gz_c1    <= r_wall_gz_c0d;
-        r_wall_dist_c1  <= r_wall_dist_c0d;
+        r_troch1_c3b    <= troch(sin1, cos1, TROCH_K_DUNE1) >>> 2;
+        r_troch_d2_c3b  <= troch(sin_d2, cos_d2, TROCH_K_DUNE2) >>> 3;
+        r_g_sum_c3b     <= r_g_sum >>> 3;
+        r_dune_base_c3b <= r_dune_base_c3;
+        r_h_sum_c3b     <= r_h_sum_c3;
+        r_u_b_c0d          <= u_b_c0;
+        r_sw_z_c0d         <= sw_z_c0;
+        r_sw_tx_c0d        <= sw_tx_c0;
+        r_sw_on_c0d        <= sw_on_c0;
+        r_hp_u_c0d         <= hp_u_c0;
+        r_hp_dx_c0d        <= hp_dx_c0;
+        r_hp_dz_c0d        <= hp_dz_c0;
+        r_hp_in_c0d        <= hp_in_c0;
+        r_hp_neg_c0d       <= hp_neg_c0;
+        r_hp_u_c1          <= r_hp_u_c0d;
+        r_hp_dx_c1         <= r_hp_dx_c0d;
+        r_hp_dz_c1         <= r_hp_dz_c0d;
+        r_hp_in_c1         <= r_hp_in_c0d;
+        r_hp_neg_c1        <= r_hp_neg_c0d;
+        r_wall_ax_r_c0d    <= wall_ax_r_c0;
+        r_wall_az_r_c0d    <= wall_az_r_c0;
+        r_wall_px_c0d      <= wall_px_c0;
+        r_wall_pz_c0d      <= wall_pz_c0;
+        r_wall_ax_lt_c0d   <= wall_ax_lt_c0;
+        r_wall_ax_in_c0d   <= wall_ax_in_c0;
+        r_zw_neg_c0d       <= zw_neg_c0;
+        r_sw_neg_c0d       <= sw_neg_c0;
+        r_xp_sign_c0d      <= xp_sign_c0;
+        r_ax_ok_c0d        <= ax_ok_c0;
+        r_u_b_c1           <= r_u_b_c0d;
+        if (r_sw_on_c0d) begin
+            logic signed [15:0] sw_az1, sw_u_raw1, sw_u_sum1;
+            sw_az1    = (r_sw_z_c0d < 16'sd0) ? -r_sw_z_c0d : r_sw_z_c0d;
+            sw_u_raw1 = (sw_az1 >= 16'sd1536) ? 16'sd256 : ((sw_az1 >>> 3) + (sw_az1 >>> 5) + (sw_az1 >>> 7));
+            sw_u_sum1 = sw_u_raw1 + (16'sd256 - r_sw_tx_c0d);
+            r_sw_u_c1 <= (sw_u_sum1 > 16'sd256) ? 16'sd256 : sw_u_sum1;
+        end else begin
+            r_sw_u_c1 <= 16'sd256;
+        end
+        begin
+            logic signed [15:0] hp_u2, hp_raw, hp_zcap, hp_h1;
+            hp_u2   = 16'((18'(r_hp_u_c1[8:0]) * 18'(r_hp_u_c1[8:0])) >>> 8);
+            hp_raw  = (r_hp_dx_c1 < 16'sd1024) ? (hp_u2 <<< 1) : (16'sd1536 - r_hp_dx_c1);
+            hp_zcap = (r_hp_dz_c1 <= 16'sd1536) ? 16'sd512 : (16'sd2048 - r_hp_dz_c1);
+            hp_h1   = (hp_raw < hp_zcap) ? hp_raw : hp_zcap;
+            r_hp_h_c2  <= (r_hp_in_c1 && hp_h1 > 16'sd128) ? (hp_h1 - 16'sd128) : 16'sd0;
+            r_hp_gx_c2 <= (r_hp_in_c1 && hp_h1 > 16'sd128) ? ((r_hp_dx_c1 < 16'sd1024) ? (r_hp_neg_c1 ? r_hp_u_c1 : -r_hp_u_c1) : (r_hp_neg_c1 ? 16'sd256 : -16'sd256)) : 16'sd0;
+        end
+        begin
+            logic signed [15:0] ew_h1, ew_gx1, s_h1, s_gz1;
+            logic signed [15:0] wd_x, wd_zn, wd_zs, wd_ew, wd_s;
+            ew_h1 = (r_wall_ax_r_c0d < 16'sd768 && r_wall_pz_c0d < 16'sd4864 && r_wall_pz_c0d > -16'sd10496) ? (16'sd1536 - (r_wall_ax_r_c0d <<< 1)) : 16'sd0;
+            if (r_wall_pz_c0d >= 16'sd4352 && r_wall_pz_c0d < 16'sd4864) begin
+                logic signed [15:0] nt1;
+                nt1 = ((16'sd4864 - r_wall_pz_c0d) <<< 1) + (16'sd4864 - r_wall_pz_c0d);
+                if (nt1 < ew_h1) ew_h1 = nt1;
+            end
+            if (r_wall_pz_c0d > -16'sd10496 && r_wall_pz_c0d < -16'sd9728) begin
+                logic signed [15:0] st1;
+                st1 = (r_wall_pz_c0d + 16'sd10496) <<< 1;
+                if (st1 < ew_h1) ew_h1 = st1;
+            end
+            ew_gx1 = (r_wall_ax_r_c0d < 16'sd768 && r_wall_pz_c0d < 16'sd4864 && r_wall_pz_c0d > -16'sd10496) ? (r_wall_ax_lt_c0d ? ((r_wall_px_c0d < 16'sd0) ? -16'sd512 : 16'sd512) : ((r_wall_px_c0d < 16'sd0) ? 16'sd512 : -16'sd512)) : 16'sd0;
+            s_h1   = (r_wall_az_r_c0d < 16'sd768 && r_wall_ax_in_c0d) ? (16'sd1536 - (r_wall_az_r_c0d <<< 1)) : 16'sd0;
+            s_gz1  = (s_h1 > 16'sd0) ? ((r_wall_pz_c0d > -16'sd9728) ? -16'sd512 : 16'sd512) : 16'sd0;
+            if (s_h1 > ew_h1) begin
+                r_wall_h_c1  <= s_h1;
+                r_wall_gx_c1 <= 16'sd0;
+                r_wall_gz_c1 <= s_gz1;
+            end else begin
+                r_wall_h_c1  <= ew_h1;
+                r_wall_gx_c1 <= ew_gx1;
+                r_wall_gz_c1 <= 16'sd0;
+            end
+            wd_x  = (r_wall_ax_r_c0d > 16'sd768) ? (r_wall_ax_r_c0d - 16'sd768) : 16'sd0;
+            wd_zn = (r_wall_pz_c0d > 16'sd4864) ? (r_wall_pz_c0d - 16'sd4864) : 16'sd0;
+            wd_zs = (r_wall_pz_c0d < -16'sd10496) ? (-16'sd10496 - r_wall_pz_c0d) : 16'sd0;
+            wd_ew = max2(wd_x, max2(wd_zn, wd_zs));
+            wd_s  = max2(r_wall_ax_in_c0d ? 16'sd0 : (abs(r_wall_px_c0d) - 16'sd9472), (r_wall_az_r_c0d > 16'sd768) ? (r_wall_az_r_c0d - 16'sd768) : 16'sd0);
+            r_wall_dist_c1 <= min2(wd_ew, wd_s);
+        end
+        for (int k = 0; k < 3; k++) begin
+            logic [8:0] off_ff;
+            off_ff = ({1'b0, wave_phase} - 10'(171 * k)) & 10'd511;
+            if (off_ff < 9'd64) begin
+                r_g_k[k] <= 5'd16 - 5'((off_ff + 9'd3) >>> 2);
+            end else if (off_ff < 9'd128) begin
+                r_g_k[k] <= 5'((off_ff - 9'd64) >>> 2);
+            end else begin
+                r_g_k[k] <= 5'd16;
+            end
+        end
         r_zw_neg_c1  <= r_zw_neg_c0d;
         r_sw_neg_c1  <= r_sw_neg_c0d;
         r_xp_sign_c1 <= r_xp_sign_c0d;
         r_ax_ok_c1   <= r_ax_ok_c0d;
         r_ramp_al_c0d   <= ramp_al_c0;
         r_ramp_lt_c0d   <= ramp_lt_c0;
+        r_ramp_diag_c0d <= ramp_diag_c0;
         r_arc_al_c0d    <= arc_al_c0;
         r_arc_lt_c0d    <= arc_lt_c0;
+        r_arc_diag_c0d  <= arc_diag_c0;
         r_ramp_neg_c1   <= ramp_neg_c1_comb;
         r_ramp_pa_c1    <= ramp_pa_c1_comb;
         r_ramp_pl_c1    <= ramp_pl_c1_comb;
@@ -1877,24 +1953,24 @@ module sdf_scene(
             r_sgn_c2[k]  <= r_sgn_c1[k];
         end
 
-        r_dune_h        <= dune_h_c2;
+        r_dune_base_c3  <= dune_base_c2;
+        r_h_sum_c3      <= h_sum_c2;
         r_dune_gx       <= dune_gx_c2;
         r_dune_gz       <= dune_gz_c2;
         lip_pipe[0] <= wave_tier_c2;
         for (int i = 1; i < 9; i++) lip_pipe[i] <= lip_pipe[i-1];
         r_wall_h_c3     <= r_wall_h_c2;
         r_wall_dist_c3  <= r_wall_dist_c2;
-        r_height_base   <= ground_y0 + (troch(sin1, cos1, TROCH_K_DUNE1) >>> 2) + (troch(sin_d2, cos_d2, TROCH_K_DUNE2) >>> 3) + (r_g_sum >>> 3) + r_dune_h;
+        r_height_base   <= 16'sd0;
         r_height_seabed <= height_seabed;
         r_pos_y_c3      <= pos_y[3];
         r_uw_c3         <= underwater_pass_pipe[3];
 
-        // Cycle 3B -> 3C timing cut registers (splits wave_h DSP from height/dy_g/sat)
         r_wave_h           <= wave_h;
         r_caust_h_d1       <= r_caust_h;
-        r_height_base_d1   <= r_height_base;
+        r_height_base_d1   <= ground_y0 + r_troch1_c3b + r_troch_d2_c3b + r_g_sum_c3b + r_dune_base_c3b + r_h_sum_c3b;
         r_height_seabed_d1 <= r_height_seabed;
-        r_dune_h_d1        <= r_dune_h;
+        r_dune_h_d1        <= r_dune_base_c3 + r_h_sum_c3;
         r_wall_h_c3_d1     <= r_wall_h_c3;
         r_wall_dist_c3_d1  <= r_wall_dist_c3;
         r_pos_y_c3_d1      <= r_pos_y_c3;
@@ -1902,12 +1978,17 @@ module sdf_scene(
         r_dune_h_d2       <= r_dune_h_d1;
         r_wall_h_c3_d2    <= r_wall_h_c3_d1;
         r_wall_dist_c3_d2 <= r_wall_dist_c3_d1;
+        r_dy_g_sat_c3d    <= dy_g_sat_c3c;
+        r_dune_h_d3       <= r_dune_h_d2;
+        r_wall_h_c3_d3    <= r_wall_h_c3_d2;
+        r_wall_dist_c3_d3 <= r_wall_dist_c3_d2;
+        r_pos_y_c3_d2     <= r_pos_y_c3_d1;
     end
 
     always_comb begin
         logic signed [16:0] swell_sum;
         logic [7:0] c1_p, c2_p, c1_t, c2_t;
-        logic signed [15:0] dy_g, dy_g_sat, caust_cell;
+        logic signed [15:0] dy_g, caust_cell;
         s2t_c3 = troch(sin2, cos2, TROCH_K_SWELL1);
         s3t_c3 = troch(sin3, cos3, TROCH_K_SWELL2);
         swell_sum = (r_s2t >>> 1) + (r_s3t >>> 1);
@@ -1944,21 +2025,21 @@ module sdf_scene(
         // Cycle 3C: registered wave_h + caust_h -> d_ground (conservative step on steep dunes & slope-4 walls)
         begin
             logic signed [17:0] dy_g18;
-            height_c3c = r_height_base_d1 + r_wave_h + r_caust_h_d1;
-            dy_g18     = (r_uw_c3_d1 == 1'b0) ? (18'(r_pos_y_c3_d1) - 18'(height_c3c)) : (18'(r_pos_y_c3_d1) - 18'(r_height_seabed_d1));
-            dy_g_sat   = (dy_g18 > 18'sd8191) ? 16'sh1FFF : ((dy_g18 < -18'sd8192) ? -16'sh2000 : 16'(dy_g18));
+            height_c3c   = r_height_base_d1 + r_wave_h + r_caust_h_d1;
+            dy_g18       = (r_uw_c3_d1 == 1'b0) ? (18'(r_pos_y_c3_d1) - 18'(height_c3c)) : (18'(r_pos_y_c3_d1) - 18'(r_height_seabed_d1));
+            dy_g_sat_c3c = (dy_g18 > 18'sd8191) ? 16'sh1FFF : ((dy_g18 < -18'sd8192) ? -16'sh2000 : 16'(dy_g18));
         end
         begin
             logic signed [15:0] d_ground_raw, wall_cap;
-            if (r_wall_h_c3_d2 > 16'sd0) begin
-                d_ground_raw = dy_g_sat - (dy_g_sat >>> 3);
-            end else if (r_dune_h_d2 > 16'sd16) begin
-                d_ground_raw = dy_g_sat <<< 1;
+            if (r_wall_h_c3_d3 > 16'sd0) begin
+                d_ground_raw = r_dy_g_sat_c3d - (r_dy_g_sat_c3d >>> 3);
+            end else if (r_dune_h_d3 > 16'sd16) begin
+                d_ground_raw = r_dy_g_sat_c3d <<< 1;
             end else begin
-                d_ground_raw = (dy_g_sat <<< 2) - dy_g_sat;
+                d_ground_raw = (r_dy_g_sat_c3d <<< 2) - r_dy_g_sat_c3d;
             end
-            if (r_wall_h_c3_d2 == 16'sd0 && r_wall_dist_c3_d2 > 16'sd0 && r_pos_y_c3_d1 < 16'sd1088 && d_ground_raw > 16'sd0) begin
-                wall_cap = (r_wall_dist_c3_d2 > 16'sd2047) ? 16'sh7FFF : ((r_wall_dist_c3_d2 <<< 1) + r_wall_dist_c3_d2);
+            if (r_wall_h_c3_d3 == 16'sd0 && r_wall_dist_c3_d3 > 16'sd0 && r_pos_y_c3_d2 < 16'sd1088 && d_ground_raw > 16'sd0) begin
+                wall_cap = (r_wall_dist_c3_d3 > 16'sd2047) ? 16'sh7FFF : ((r_wall_dist_c3_d3 <<< 1) + r_wall_dist_c3_d3);
                 d_ground = (d_ground_raw > wall_cap) ? wall_cap : d_ground_raw;
             end else begin
                 d_ground = d_ground_raw;
@@ -2231,7 +2312,7 @@ module sdf_scene(
         d_raw       = sqrt_sq_D + g_val; // -radius already folded at Cycle 3
         d_carve_mod = dist_carve + g_val; // +16'sh0008 bevel already folded at Cycle 3
 
-        d_base = d_ground_pipe[6];
+        d_base = d_ground_pipe[5];
 
         if (cur_carve_en) begin
             if (surface_mode == 2'b11) begin // Ribbing + Bevel (folded inside max)
@@ -2255,8 +2336,8 @@ module sdf_scene(
         t_c_mat  = (d_orb_pipe[10] < d_fish_c12) ? 4'd9           : 4'd8;
         t_c_gnd  = 1'b0;
 
-        t_d_dist = (d_rel_pipe[11] < d_sh23_pipe[10]) ? d_rel_pipe[11] : d_sh23_pipe[10];
-        t_d_mat  = (d_rel_pipe[11] < d_sh23_pipe[10]) ? 4'd9           : (sh23_is_orb_pipe[10] ? 4'd9 : 4'd5);
+        t_d_dist = (d_rel_pipe[11] < d_sh23_pipe[9]) ? d_rel_pipe[11] : d_sh23_pipe[9];
+        t_d_mat  = (d_rel_pipe[11] < d_sh23_pipe[9]) ? 4'd9           : (sh23_is_orb_pipe[9] ? 4'd9 : 4'd5);
         t_d_gnd  = 1'b0;
 
         t_e_dist = (t_b_dist < t_a_dist) ? t_b_dist : t_a_dist;

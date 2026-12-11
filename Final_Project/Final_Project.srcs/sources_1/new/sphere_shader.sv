@@ -463,6 +463,7 @@ module sphere_shader (
     logic [7:0]         st4_water_depth;
 
     logic [7:0] wake_a_s4;
+    logic [7:0] st4_r_sky;
     always_comb begin
         logic [7:0] edge_a, len_a;
         wake_a_s4 = 8'd0;
@@ -495,6 +496,7 @@ module sphere_shader (
             st4_ring_a     <= 8'd0;
             st4_in_shadow  <= 1'b0;
             st4_coral_var  <= 2'd0;
+            st4_r_sky      <= 8'd0;
         end else begin
             st4_dot        <= st3_dot;
             st4_nv         <= st3_nv;
@@ -514,6 +516,7 @@ module sphere_shader (
             st4_wake_a     <= wake_a_s4;
             st4_ring_a     <= st3_ring_a;
             st4_coral_var  <= st3_coral_var;
+            st4_r_sky      <= 8'((32'(st3_ray_dir_x) * 32'(st3_ray_dir_y)) >>> 7);
         end
     end
 
@@ -562,14 +565,13 @@ module sphere_shader (
         horizon_color = {8'd255, 8'd224, 8'd165};
 
         // Base sky gradient
-        sky_halo   = clamp(st4_ray_dir_y <<< 1, 0, 255);
+        sky_halo   = clamp((st4_ray_dir_y - 16'sd2) <<< 2, 0, 255);
         s5a_r_base = lerp8(horizon_color[23:16], 8'd18,  sky_halo);
         s5a_g_base = lerp8(horizon_color[15:8],  8'd128, sky_halo);
         s5a_b_base = lerp8(horizon_color[7:0],   8'd225, sky_halo);
 
         // Cloud alpha
-        r_sky        = 8'((32'(st4_ray_dir_x) * 32'(st4_ray_dir_y)) >>> 7);
-        spiral_phase = {st4_ray_dir_x[6:0], 1'b0} + r_sky - {st4_ray_dir_y[6:0], 1'b0} + anim_slow8;
+        spiral_phase = {st4_ray_dir_x[6:0], 1'b0} + st4_r_sky - {st4_ray_dir_y[6:0], 1'b0} + anim_slow8;
         s5a_cloud_a  = 8'd0;
         if (st4_ray_dir_y > 16'sh0020) begin
             logic [7:0] wisp_v, cloud_mix;
@@ -597,7 +599,7 @@ module sphere_shader (
             s5a_near_h = (st4_ray_dir_y >= 16'sh0000) && (st4_ray_dir_y < $signed({8'd0, near_cap}));
         end
         mist_off      = triangle(az + anim_slow8) >> 4;
-        s5a_mist_halo = clamp((st4_ray_dir_y - $signed({8'd0, mist_off})) <<< 3, 0, 255);
+        s5a_mist_halo = clamp((st4_ray_dir_y - $signed({8'd0, mist_off}) - 16'sd1) <<< 5, 0, 255);
 
         // Deep water color (Emerald-Jade translucent Sword of the Sea palette)
         fresnel_c  = 8'd255 - clamp(st4_nv, 0, 255);
@@ -618,7 +620,7 @@ module sphere_shader (
     logic [1:0]         st5a_coral_var;
     logic [7:0]  st5a_wave_blend, st5a_specular, st5a_t_wave;
     logic [7:0]  st5a_r_base, st5a_g_base, st5a_b_base;
-    logic [7:0]  st5a_cloud_a, st5a_far_h, st5a_mist_halo;
+    logic [7:0]  st5a_cloud_a, st5a_far_h, st5a_mist_halo, st5a_halo;
     logic [7:0]  st5a_deep_r, st5a_deep_g, st5a_deep_b;
     logic [7:0]  st5a_sand_r, st5a_sand_g, st5a_sand_b;
     logic [7:0]  st5a_vfx_a;
@@ -646,6 +648,7 @@ module sphere_shader (
             st5a_cloud_a    <= 8'd0;
             st5a_far_h      <= 8'd0;
             st5a_mist_halo  <= 8'd0;
+            st5a_halo       <= 8'd0;
             st5a_deep_r     <= 8'd0;
             st5a_deep_g     <= 8'd0;
             st5a_deep_b     <= 8'd0;
@@ -672,6 +675,7 @@ module sphere_shader (
             st5a_cloud_a    <= s5a_cloud_a;
             st5a_far_h      <= s5a_far_h;
             st5a_mist_halo  <= s5a_mist_halo;
+            st5a_halo       <= (st4_dot > 16'sh00E6) ? clamp((st4_dot - 16'sh00E6) <<< 4, 0, 235) : 8'd0;
             st5a_deep_r     <= s5a_deep_r;
             st5a_deep_g     <= s5a_deep_g;
             st5a_deep_b     <= s5a_deep_b;
@@ -704,22 +708,21 @@ module sphere_shader (
         if (st5a_hit == 1'b0) begin
             // Priority order: Cliffs/Obelisk > Crisp Sun > Soft Sun Aura > Paint-Stroke Clouds > Base Sky
             if (st5a_near_h) begin
-                r_base = lerp8(8'd235, 8'd178, st5a_mist_halo);
-                g_base = lerp8(8'd185, 8'd114, st5a_mist_halo);
-                b_base = lerp8(8'd135, 8'd88,  st5a_mist_halo);
+                r_base = lerp8(8'd255, 8'd178, st5a_mist_halo);
+                g_base = lerp8(8'd224, 8'd114, st5a_mist_halo);
+                b_base = lerp8(8'd165, 8'd88,  st5a_mist_halo);
             end else if (st5a_ray_dir_y >= 16'sh0000 && st5a_ray_dir_y < $signed({8'd0, st5a_far_h})) begin
-                r_base = lerp8(8'd220, 8'd156, st5a_mist_halo);
-                g_base = lerp8(8'd196, 8'd142, st5a_mist_halo);
-                b_base = lerp8(8'd168, 8'd148, st5a_mist_halo);
+                r_base = lerp8(8'd255, 8'd156, st5a_mist_halo);
+                g_base = lerp8(8'd224, 8'd142, st5a_mist_halo);
+                b_base = lerp8(8'd165, 8'd148, st5a_mist_halo);
             end else if (st5a_dot > 16'sh00F4) begin
                 r_base = 8'd255;
                 g_base = 8'd252;
                 b_base = 8'd235;
             end else if (st5a_dot > 16'sh00E6) begin
-                halo   = clamp((st5a_dot - 16'sh00E6) <<< 4, 0, 235);
-                r_base = lerp8(st5a_r_base, 8'd255, halo);
-                g_base = lerp8(st5a_g_base, 8'd238, halo);
-                b_base = lerp8(st5a_b_base, 8'd188, halo);
+                r_base = lerp8(st5a_r_base, 8'd255, st5a_halo);
+                g_base = lerp8(st5a_g_base, 8'd238, st5a_halo);
+                b_base = lerp8(st5a_b_base, 8'd188, st5a_halo);
             end else if (st5a_cloud_a != 8'd0) begin
                 r_base = lerp8(st5a_r_base, 8'd250, st5a_cloud_a);
                 g_base = lerp8(st5a_g_base, 8'd252, st5a_cloud_a);
