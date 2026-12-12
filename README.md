@@ -118,8 +118,13 @@ Final_Project.srcs/sources_1/new/
 
 ---
 
-## Author
+## Authors
 
 **Parav Deswal**  
 Computer Engineering, University of Illinois at Urbana-Champaign  
 GitHub: [@DepthPixels](https://github.com/DepthPixels) | LinkedIn: [parav-deswal](https://www.linkedin.com/in/parav-deswal)
+
+**Antonio Chang**
+Electrical Engineering, University of Illinois at Urbana-Champaign  
+GitHub: [@aantonio7252](https://github.com/aantonio7252) | LinkedIn: [antonio-chang](https://www.linkedin.com/in/antonio-chang-211395287/)
+
