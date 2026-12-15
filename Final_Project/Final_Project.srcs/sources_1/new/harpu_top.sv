@@ -243,9 +243,11 @@ module harpu_top (
     logic phys_boost_fov;
     logic mux_boost_fov;
     logic phys_grounded;
+    logic phys_in_water;
     logic phys_score_up, phys_score_dn;
     logic mux_score_up, mux_score_dn;
     logic mux_grounded;
+    logic mux_in_water;
     logic audio_pdm;
     logic [7:0] phys_orb_r, mux_orb_r;
     logic phys_relic_en, mux_relic_en;
@@ -305,6 +307,7 @@ module harpu_top (
         .debug_view_mode(phys_debug_view_mode),
         .boost_fov(phys_boost_fov),
         .grounded(phys_grounded),
+        .in_water(phys_in_water),
         .score_up(phys_score_up),
         .score_dn(phys_score_dn),
         .fish_x(phys_fish_x),
@@ -501,6 +504,7 @@ module harpu_top (
         mux_debug_view_mode <= phys_override_en ? phys_debug_view_mode : debug_view_mode;
         mux_boost_fov <= phys_override_en ? phys_boost_fov : ctrl_boost_fov;
         mux_grounded <= phys_override_en ? phys_grounded : 1'b0;
+        mux_in_water <= phys_override_en ? phys_in_water : 1'b0;
         mux_score_up <= phys_override_en ? phys_score_up : 1'b0;
         mux_score_dn <= phys_override_en ? phys_score_dn : 1'b0;
         
@@ -588,6 +592,7 @@ module harpu_top (
         .sphere_material(sphere_material),
         .control_mode   (control_mode),
         .grounded       (mux_grounded),
+        .in_water       (mux_in_water),
         .boost_fov      (mux_boost_fov),
         .mon_wet        (mux_mon_wet),
         .score_up       (mux_score_up),

@@ -29,6 +29,7 @@ module audio #(
     input  logic [1:0] sphere_material,
     input  logic [1:0] control_mode,
     input  logic grounded,
+    input  logic in_water,
     input  logic boost_fov,
     input  logic [7:0] char_speed,
     input  logic [7:0] mon_wet,
@@ -39,11 +40,14 @@ module audio #(
 );
 
     //Audio memory locations
-    localparam logic [11:0] DIG_START  = 12'd0,    DIG_LEN  = 12'd1200;
-    localparam logic [11:0] JUMP_START = 12'd1200, JUMP_LEN = 12'd900;
-    localparam logic [11:0] LAND_START = 12'd2100, LAND_LEN = 12'd1300;
-    localparam logic [11:0] SCORE_UP_START = 12'd3400, SCORE_UP_LEN = 12'd340;
-    localparam logic [11:0] SCORE_DN_START = 12'd3740, SCORE_DN_LEN = 12'd340;
+    localparam logic [12:0] DIG_START  = 13'd0,    DIG_LEN  = 13'd1200;
+    localparam logic [12:0] JUMP_START = 13'd1200, JUMP_LEN = 13'd900;
+    localparam logic [12:0] LAND_START = 13'd2100, LAND_LEN = 13'd1300;
+    localparam logic [12:0] SCORE_UP_START = 13'd3400, SCORE_UP_LEN = 13'd340;
+    localparam logic [12:0] SCORE_DN_START = 13'd3740, SCORE_DN_LEN = 13'd340;
+    localparam logic [12:0] W_DIG_START  = 13'd4096, W_DIG_LEN  = 13'd1200;
+    localparam logic [12:0] W_JUMP_START = 13'd5296, W_JUMP_LEN = 13'd900;
+    localparam logic [12:0] W_LAND_START = 13'd6196, W_LAND_LEN = 13'd1300;
 
 //
 logic [13:0] tick_ct;
@@ -121,33 +125,36 @@ logic [13:0] tick_ct;
     assign trig = ev_jump | ev_land | ev_score_up | ev_score_dn
                 | ev_boost | ev_carve | ev_mat | ev_mode;
     
-    logic [11:0] sel_start, sel_len; //Sound clip selector
+    logic [12:0] sel_start, sel_len; //Sound clip selector
 
     always_comb begin
-        if (ev_jump)              sel_start = JUMP_START;   //assign flags for jump, land etc
-        else if (ev_land)         sel_start = LAND_START;
+        if (ev_jump)              sel_start = in_water ? W_JUMP_START : JUMP_START;   //assign flags for jump, land etc
+        else if (ev_land)         sel_start = in_water ? W_LAND_START : LAND_START;
         else if (ev_score_up)     sel_start = SCORE_UP_START;
         else if (ev_score_dn)     sel_start = SCORE_DN_START;
-        else if (ev_boost)        sel_start = JUMP_START;
-        else                      sel_start = DIG_START;
+        else if (ev_boost)        sel_start = in_water ? W_JUMP_START : JUMP_START;
+        else                      sel_start = in_water ? W_DIG_START : DIG_START;
 
         case (sel_start)
-            JUMP_START: sel_len = JUMP_LEN;
-            LAND_START: sel_len = LAND_LEN;
+            JUMP_START:     sel_len = JUMP_LEN;
+            LAND_START:     sel_len = LAND_LEN;
             SCORE_UP_START: sel_len = SCORE_UP_LEN;
             SCORE_DN_START: sel_len = SCORE_DN_LEN;
-            default:    sel_len = DIG_LEN;
+            W_JUMP_START:   sel_len = W_JUMP_LEN;
+            W_LAND_START:   sel_len = W_LAND_LEN;
+            W_DIG_START:    sel_len = W_DIG_LEN;
+            default:        sel_len = DIG_LEN;
         endcase
     end
-    
-    logic [11:0] addr, clip_start, clip_len;
+
+    logic [12:0] addr, clip_start, clip_len;
     logic        playing;
 
     always_ff @(posedge clk or posedge reset) begin
         if (reset) begin
-            addr       <= 12'd0;
-            clip_start <= 12'd0;
-            clip_len   <= 12'd1;
+            addr       <= 13'd0;
+            clip_start <= 13'd0;
+            clip_len   <= 13'd1;
             playing    <= 1'b0;
         end else if (tick_8k) begin
             if (trig) begin //Triggered
@@ -156,15 +163,15 @@ logic [13:0] tick_ct;
                 clip_len   <= sel_len;
                 playing    <= 1'b1;
             end else if (playing) begin
-                if (addr == clip_start + clip_len - 12'd1)
+                if (addr == clip_start + clip_len - 13'd1)
                     playing <= 1'b0; //Finished playing
                 else
-                    addr <= addr + 12'd1;
+                    addr <= addr + 13'd1;
             end
         end
     end
     
-    logic [7:0] rom [0:4095]; //Audio clip storage
+    logic [7:0] rom [0:8191]; //Audio clip storage
     initial $readmemh("audio.mem", rom);
 
     logic [7:0] rom_dout;

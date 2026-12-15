@@ -1296,7 +1296,8 @@ int main() {
 				if (score_sfx_cd) score_sfx_cd--;
 				score_combo_ref = flow_combo;
 				flags = (u32)wall_ride | ((u32)speed_fov << 1) | ((u32)perfect_jump << 2)
-				      | ((u32)grounded << 3) | ((u32)score_up_ev << 4) | ((u32)score_dn_ev << 5);
+				      | ((u32)grounded << 3) | ((u32)score_up_ev << 4) | ((u32)score_dn_ev << 5)
+				      | ((u32)in_water << 6);
 
 				// Unclimbable Zone 0 side/south basin walls
 				if (prev_char_z < 4352 && abs((int16_t)prev_char_x) <= 8192) {
