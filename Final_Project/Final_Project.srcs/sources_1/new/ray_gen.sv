@@ -30,19 +30,25 @@ module ray_gen (
     logic signed [15:0] r1_u, r1_v;
 
     logic        r1_valid;
-    logic        fpv_boost_frame;
+    logic signed [15:0] fov_scale_frame;
 
     always_ff @(posedge clk or posedge reset) begin
-        if (reset) fpv_boost_frame <= 1'b0;
-        else if (in_valid && drawX == 10'd0 && drawY == 10'd0) fpv_boost_frame <= fpv_boost;
+        if (reset) fov_scale_frame <= 16'sh0222;
+        else if (in_valid && drawX == 10'd0 && drawY == 10'd0) begin
+            if (fpv_boost) begin
+                if (fov_scale_frame < 16'sh0238) fov_scale_frame <= fov_scale_frame + 16'sh0001;
+            end else begin
+                if (fov_scale_frame > 16'sh0222) fov_scale_frame <= fov_scale_frame - 16'sh0001;
+            end
+        end
     end
 
     always_comb begin: UV_CONVERT
         diff_x = $signed({6'd0, drawX}) - 16'd160;
         diff_y = 16'd120 - $signed({6'd0, drawY});
 
-        u_val = 16'((32'(diff_x) * 32'((fpv_boost_frame) ? 16'sh0238 : 16'sh0222)) >>> 8);
-        v_val = 16'((32'(diff_y) * 32'((fpv_boost_frame) ? 16'sh0238 : 16'sh0222)) >>> 8);
+        u_val = 16'((32'(diff_x) * 32'(fov_scale_frame)) >>> 8);
+        v_val = 16'((32'(diff_y) * 32'(fov_scale_frame)) >>> 8);
     end
 
     always_ff @(posedge clk or posedge reset) begin: UV_REGS
@@ -286,14 +292,22 @@ module ray_gen (
 
     // Stage 5 of pipeline: Normalized Direction Vector
     logic signed [15:0] d_hat_x, d_hat_y, d_hat_z;
+    logic               r5_valid;
 
-    always_comb begin: NORMALIZE_DIRECTION
-        d_hat_x = 16'((32'(r4b_dx) * 32'($signed({1'b0, r4b_inv_norm}))) >>> 16);
-        d_hat_y = 16'((32'(r4b_dy) * 32'($signed({1'b0, r4b_inv_norm}))) >>> 16);
-        d_hat_z = 16'((32'(r4b_dz) * 32'($signed({1'b0, r4b_inv_norm}))) >>> 16);
+    always_ff @(posedge clk or posedge reset) begin: NORMALIZE_DIRECTION
+        if (reset) begin
+            d_hat_x  <= 16'sd0;
+            d_hat_y  <= 16'sd0;
+            d_hat_z  <= 16'sd0;
+            r5_valid <= 1'b0;
+        end else begin
+            d_hat_x  <= 16'((32'(r4b_dx) * 32'($signed({1'b0, r4b_inv_norm}))) >>> 16);
+            d_hat_y  <= 16'((32'(r4b_dy) * 32'($signed({1'b0, r4b_inv_norm}))) >>> 16);
+            d_hat_z  <= 16'((32'(r4b_dz) * 32'($signed({1'b0, r4b_inv_norm}))) >>> 16);
+            r5_valid <= r4b_valid;
+        end
     end
 
-    // Stage 6 Camera Roll
     logic signed [15:0] x1, x2, y1, y2, z1, z2;
     logic               r6_valid, r7_valid;
     always_ff @(posedge clk or posedge reset) begin
@@ -306,7 +320,7 @@ module ray_gen (
             x1 <= 16'((32'(d_hat_x) * 32'(cos_r) - 32'(d_hat_y) * 32'(sin_r)) >>> 8);
             y1 <= 16'((32'(d_hat_x) * 32'(sin_r) + 32'(d_hat_y) * 32'(cos_r)) >>> 8);
             z1 <= d_hat_z;
-            r6_valid <= r4b_valid;
+            r6_valid <= r5_valid;
         end
     end
 

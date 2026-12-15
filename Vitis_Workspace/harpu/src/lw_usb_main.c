@@ -311,8 +311,9 @@ __attribute__((optimize("Os"))) static int16_t eval_ground_y(int16_t x, int16_t 
         if (st < ew_h) ew_h = st;
     }
     int16_t ew_gx = (ew_h > 0) ? ((ax < 8704) ? ((x < 0) ? -512 : 512) : ((x < 0) ? 512 : -512)) : 0;
-    int16_t az_r = (z + 9728 < 0) ? -(z + 9728) : (z + 9728);
-    int16_t s_h  = (az_r < 768 && ax < 9472) ? (1536 - (az_r << 1)) : 0;
+    int32_t az_r32 = (int32_t)z + 9728;
+    int32_t az_r = (az_r32 < 0) ? -az_r32 : az_r32;
+    int16_t s_h  = (az_r < 768 && ax < 9472) ? (int16_t)(1536 - (az_r << 1)) : 0;
     int16_t s_gz = (s_h > 0) ? ((z > -9728) ? -512 : 512) : 0;
     if (s_h > ew_h) {
         wall_h = s_h;
@@ -425,7 +426,7 @@ __attribute__((optimize("Os"))) static int16_t eval_ground_y(int16_t x, int16_t 
                 int32_t ext_len = ((uint8_t)kk == wave_ext_id) ? (((int32_t)wave_ext) << 7) : 0;
                 int32_t t0 = (water_radius >> 3) + ext_len;
                 int32_t t1 = (water_radius >> 2) + ext_len;
-                int32_t off_lat = (l32 <= t0) ? 0 : (l32 >= t1) ? 256 : (((l32 - t0) >> 3) + ((l32 - t0) >> 5) + ((l32 - t0) >> 6));
+                int32_t off_lat = (l32 <= t0) ? 0 : (l32 >= t1) ? 256 : (((l32 - t0) >> 3) + ((l32 - t0) >> 4));
                 int32_t crest_u = d32 + off_lat + edge_off;
                 if (crest_u > 256) crest_u = 256;
                 int32_t u2 = (crest_u * crest_u) >> 8;
@@ -467,25 +468,9 @@ __attribute__((optimize("Os"))) static int16_t eval_ground_y(int16_t x, int16_t 
         wave_surf_t0     = best_w_t0;
         wave_surf_t1     = best_w_t1;
     }
-    int16_t hp_h = 0, hp_gx = 0;
-    {
-        int16_t hp_dx = (x < -23552) ? (int16_t)(-23552 - x) : (int16_t)(x + 23552);
-        int16_t hp_dz = (z < 9216) ? (int16_t)(9216 - z) : (int16_t)(z - 9216);
-        if (hp_dx < 1536 && hp_dz < 2048) {
-            int16_t hp_u = (hp_dx < 1024) ? (hp_dx >> 2) : 256;
-            int16_t hp_u2 = (int16_t)(((int32_t)hp_u * hp_u) >> 8);
-            int16_t hp_raw = (hp_dx < 1024) ? (hp_u2 << 1) : (1536 - hp_dx);
-            int16_t hp_zcap = (hp_dz <= 1536) ? 512 : (2048 - hp_dz);
-            int16_t hp_h1 = (hp_raw < hp_zcap) ? hp_raw : hp_zcap;
-            if (hp_h1 > 128) {
-                hp_h = hp_h1 - 128;
-                hp_gx = (hp_dx < 1024) ? ((x < -23552) ? hp_u : -hp_u) : ((x < -23552) ? 256 : -256);
-            }
-        }
-    }
-    int16_t dune_add = dh + sw_h + wall_h + crest_h_sum + rh_add - a_carve + hp_h;
+    int16_t dune_add = dh + sw_h + wall_h + crest_h_sum + rh_add - a_carve;
     int16_t dune_gz = gz_raw + sw_gz + wall_gz + crest_gz_sum + r_gz + a_gz;
-    int16_t dune_gx = ((xp & 0x80) ? -((gz_raw + sw_gz) >> 3) : ((gz_raw + sw_gz) >> 3)) + wall_gx + crest_gx_sum + r_gx + a_gx + hp_gx;
+    int16_t dune_gx = ((xp & 0x80) ? -((gz_raw + sw_gz) >> 3) : ((gz_raw + sw_gz) >> 3)) + wall_gx + crest_gx_sum + r_gx + a_gx;
     int16_t swell_sum = (s2t >> 1) + (s3t >> 1);
     int16_t wave_h = (int16_t)(((int32_t)swell_sum * (int32_t)wave_blend) >> 10);
     int16_t ground_y = -256 + (d1 >> 2) + (d2 >> 3) + wave_h + dune_add;
@@ -544,9 +529,9 @@ static const s16 ruins_tbl[20][4] = {
 
 static void register_prim_bins(u8 id, u16 x, u16 y, u16 z, u16 r, u8 shape) {
 	int sx = (int)(s16)x, sy = (int)(s16)y, sz = (int)(s16)z, sr = (int)r;
-	int rx = (shape == 3) ? (sr << 1) : sr;
-	int ry = (shape == 2) ? (sr << 2) : sr;
-	int rz = (shape == 3) ? (sr >> 1) : sr;
+	int rx = ((shape == 3) ? (sr << 1) : sr) + 512;
+	int ry = ((shape == 2) ? (sr << 2) : sr) + 512;
+	int rz = ((shape == 3) ? (sr >> 1) : sr) + 512;
 	u8 bx0 = clamp15(((sx - rx) >> 11) + 8);
 	u8 bx1 = clamp15(((sx + rx) >> 11) + 8);
 	u8 by0 = clamp15(((sy - ry) >> 11) + 8);
@@ -1038,12 +1023,6 @@ int main() {
 					aabb_push(-7872, 13312, 140, 160);
 				}
 				if (char_y >= 700 && char_y < 900) aabb_push(-8192, 13312, 460, 120);
-				if (char_y < 768 && abs((int16_t)(char_x + 23552)) < 1200 && abs((int16_t)(char_z - 9216)) < 2224) {
-					s32 px, pz;
-					for (px = -24576; px <= -22528; px += 2048)
-						for (pz = 7168; pz <= 11264; pz += 4096)
-							aabb_push(px, pz, 152, 152);
-				}
 				if (char_y >= 448 && char_y < 1344 && abs((int16_t)(char_z - 13312)) < 120) {
 					aabb_push(7744, 13312, 100, 120);
 					aabb_push(8640, 13312, 100, 120);
@@ -1161,35 +1140,20 @@ int main() {
 						add_flow_pts(70);
 					}
 					if (r1_lip_launch && char_speed < 176) char_speed = 176;
-					s16 spd_bonus = (char_speed > 0) ? (char_speed >> 1) : 0;
-
-					if (perfect || r1_lip_launch)
-					{
-						// Perfect-Crest: soaring Sword of the Sea launch + Apex Echo-Call
-						char_vy_fp = (15 << 4) + (spd_bonus >> 1);
-						big_jump = 1;
+					s16 base_vy = (8 << 4) + (((s16)char_speed * 5) >> 4);
+					if (perfect || r1_lip_launch) {
+						char_vy_fp = base_vy + (5 << 4);
 						perfect_jump = 1;
-						echo_fired = 0;
-						hang_ticks = 0;
-					}
-					else if ((launch_coyote > 0) && (fwd_slope > 12 || slope_mag > 60) && char_speed >= 96)
-					{
-						// Big Jump: riding up a wave face, dune, or ramp at speed
-						char_vy_fp = (12 << 4) + (spd_bonus >> 2);
-						big_jump = 1;
+					} else if ((launch_coyote > 0) && (fwd_slope > 12 || slope_mag > 60)) {
+						char_vy_fp = base_vy + (2 << 4);
 						perfect_jump = 0;
-						echo_fired = 0;
-						hang_ticks = 0;
-					}
-					else
-					{
-						// Small Hop: crisp, snappy hover-board ollie
-						char_vy_fp = 9 << 4;
-						big_jump = 0;
+					} else {
+						char_vy_fp = base_vy;
 						perfect_jump = 0;
-						echo_fired = 0;
-						hang_ticks = 0;
 					}
+					big_jump = (char_vy_fp >= (12 << 4)) ? 1 : 0;
+					echo_fired = 0;
+					hang_ticks = 0;
 				}
 				else if (grounded)
 				{
@@ -1341,8 +1305,6 @@ int main() {
 						if (char_x >  8064) char_x =  8064;
 						if (char_z < -9088) char_z = -9088;
 					}
-				} else if (char_z < 4352 && abs((int16_t)char_x) > 8064) {
-					char_z = 4352;
 				}
 				
 				if (char_x < -28672) char_x = -28672;
